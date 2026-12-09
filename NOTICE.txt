@@ -1,0 +1,31 @@
+SMART TABS IS FREE, FOREVER
+Copyright (C) 2026 Graph Team
+
+Graph Team makes Smart Tabs for everyone and will always give it away for free.
+The official download is:
+https://github.com/graphteam-dev/Smart-Tabs
+
+PAID FOR IT?
+You didn't need to. Get the official version for free at the link above.
+
+OUR REQUEST
+Please don't resell Smart Tabs, and don't repackage or rebuild it as a paid
+add-on or product. If you want to share it, share the link above.
+
+NAME AND LOGO
+The license covers the code. It does not give you rights to the Graph Team or
+Smart Tabs names and logos. If you share a changed version, give it
+your own name and logo, and don't suggest that Graph Team made or supports it.
+
+YOUR OWN WORK
+Use Smart Tabs for any project, including paid client work. What you make
+with it is yours.
+
+LICENSE
+Smart Tabs is licensed under the GNU General Public License, version 2 or
+(at your option) any later version. See the license file included with it. Anyone who
+shares or sells a version must keep it under the GPL, keep the copyright
+notices, and provide the source code. The request above is a request from the
+authors. It does not change the license.
+
+Contact: graph.support@gmail.com
