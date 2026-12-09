@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Graph Team
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 import os
 import json
 import uuid
@@ -17,7 +20,7 @@ from bpy.props import (
 from bpy.app.handlers import persistent
 
 ADDON_NAME = "Smart Tabs"
-ADDON_VERSION = "1.0.0"
+ADDON_VERSION = "1.1.0"
 ADDON_AUTHOR = "Graph Team"
 ADDON_CONTACT = "graph.support@gmail.com"
 
@@ -73,7 +76,7 @@ def close_tab_by_uid_deferred(uid):
         prefs = get_addon_prefs(bpy.context)
         idx = find_tab_index_by_uid(prefs, uid)
         if idx != -1:
-            bpy.ops.wm.close_blend_tab('EXEC_DEFAULT', index=idx)
+            bpy.ops.smart_tabs.close_blend_tab('EXEC_DEFAULT', index=idx)
     call_deferred(_close)
 
 
@@ -527,10 +530,10 @@ def draw_about_support_ui(layout):
     col.separator(factor=0.8)
 
     btn_row = col.row(align=True)
-    btn_row.operator("wm.copy_support_email", text="Copy Email", icon='COPYDOWN')
+    btn_row.operator("smart_tabs.copy_support_email", text="Copy Email", icon='COPYDOWN')
 
     col.separator(factor=0.4)
-    col.operator("wm.open_tabs_config_folder", text="Open Data Folder", icon='FILE_FOLDER')
+    col.operator("smart_tabs.open_tabs_config_folder", text="Open Data Folder", icon='FILE_FOLDER')
 
 
 # -------------------------------------------------------------------
@@ -723,9 +726,9 @@ class TAB_AddonPreferences(bpy.types.AddonPreferences):
 # Operators: Easy Asset Transfer (Ctrl+C / Ctrl+V Across Tabs)
 # -------------------------------------------------------------------
 
-class WM_OT_copy_tab_data(bpy.types.Operator):
+class SMART_TABS_OT_copy_tab_data(bpy.types.Operator):
     """Copy selected objects, materials, textures, modifiers, and node groups to the cross-tab clipboard"""
-    bl_idname = "wm.copy_tab_data"
+    bl_idname = "smart_tabs.copy_tab_data"
     bl_label = "Copy Objects & Materials to Tab Clipboard"
 
     def invoke(self, context, event):
@@ -836,9 +839,9 @@ class WM_OT_copy_tab_data(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class WM_OT_paste_tab_data(bpy.types.Operator):
+class SMART_TABS_OT_paste_tab_data(bpy.types.Operator):
     """Paste objects, materials, textures, and node groups from the cross-tab clipboard"""
-    bl_idname = "wm.paste_tab_data"
+    bl_idname = "smart_tabs.paste_tab_data"
     bl_label = "Paste Objects & Materials from Tab Clipboard"
     bl_options = {'REGISTER', 'UNDO'}
 
@@ -1514,8 +1517,8 @@ class VIEW3D_MT_smart_tabs_copy_paste(bpy.types.Menu):
             layout.operator_context = 'EXEC_DEFAULT'
 
         layout.separator()
-        layout.operator("wm.copy_tab_data", text="Copy Objects", icon='COPYDOWN')
-        op = layout.operator("wm.paste_tab_data", text="Paste Objects", icon='PASTEDOWN')
+        layout.operator("smart_tabs.copy_tab_data", text="Copy Objects", icon='COPYDOWN')
+        op = layout.operator("smart_tabs.paste_tab_data", text="Paste Objects", icon='PASTEDOWN')
         if prefs:
             op.reuse_existing = prefs.reuse_existing_materials
             op.paste_at_cursor = prefs.paste_at_cursor
@@ -1533,9 +1536,9 @@ def draw_object_context_copy_paste(self, context):
 # Operators: Project Tab Switching, New, Duplicate, Rename, Open, Close
 # -------------------------------------------------------------------
 
-class WM_OT_new_project_tab(bpy.types.Operator):
+class SMART_TABS_OT_new_project_tab(bpy.types.Operator):
     """Create a new 'Untitled' project tab in the top bar"""
-    bl_idname = "wm.new_project_tab"
+    bl_idname = "smart_tabs.new_project_tab"
     bl_label = "New Project Tab"
 
     def execute(self, context):
@@ -1565,9 +1568,9 @@ class WM_OT_new_project_tab(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class WM_OT_duplicate_project_tab(bpy.types.Operator):
+class SMART_TABS_OT_duplicate_project_tab(bpy.types.Operator):
     """Clone a project or Scene tab into a new independent tab"""
-    bl_idname = "wm.duplicate_project_tab"
+    bl_idname = "smart_tabs.duplicate_project_tab"
     bl_label = "Duplicate Tab"
 
     index: IntProperty(
@@ -1656,13 +1659,13 @@ class WM_OT_duplicate_project_tab(bpy.types.Operator):
         if is_duplicating_active:
             open_tab_item_in_window(prefs, dup_item)
         else:
-            bpy.ops.wm.switch_blend_tab('INVOKE_DEFAULT', tab_uid=dup_item.uid)
+            bpy.ops.smart_tabs.switch_blend_tab('INVOKE_DEFAULT', tab_uid=dup_item.uid)
         return {'FINISHED'}
 
 
-class WM_OT_rename_project_tab(bpy.types.Operator):
+class SMART_TABS_OT_rename_project_tab(bpy.types.Operator):
     """Give a project or Scene tab a custom name"""
-    bl_idname = "wm.rename_project_tab"
+    bl_idname = "smart_tabs.rename_project_tab"
     bl_label = "Rename Tab"
 
     index: IntProperty(
@@ -1771,9 +1774,9 @@ class WM_OT_rename_project_tab(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class WM_OT_switch_blend_tab(bpy.types.Operator):
+class SMART_TABS_OT_switch_blend_tab(bpy.types.Operator):
     """Switch to this tab (right-click for more actions)"""
-    bl_idname = "wm.switch_blend_tab"
+    bl_idname = "smart_tabs.switch_blend_tab"
     bl_label = "Switch Project Tab"
 
     tab_uid: StringProperty(default="")
@@ -1836,9 +1839,9 @@ class WM_OT_switch_blend_tab(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class WM_OT_close_blend_tab(bpy.types.Operator):
+class SMART_TABS_OT_close_blend_tab(bpy.types.Operator):
     """Close an individual project tab (prompts to save if the tab has unsaved changes)"""
-    bl_idname = "wm.close_blend_tab"
+    bl_idname = "smart_tabs.close_blend_tab"
     bl_label = "Close Project Tab"
 
     index: IntProperty(default=-1)
@@ -1905,7 +1908,7 @@ class WM_OT_close_blend_tab(bpy.types.Operator):
                 mark_prefs_dirty(context)
                 open_tab_item_in_window(prefs, target_item)
                 # Open the Save As browser only after the file load has fully finished.
-                call_deferred(lambda: bpy.ops.wm.save_as_and_close_tab('INVOKE_DEFAULT', tab_uid=target_uid))
+                call_deferred(lambda: bpy.ops.smart_tabs.save_as_and_close_tab('INVOKE_DEFAULT', tab_uid=target_uid))
                 return {'FINISHED'}
 
             elif target_item.filepath:
@@ -1913,7 +1916,7 @@ class WM_OT_close_blend_tab(bpy.types.Operator):
                 target_item = prefs.open_files[find_tab_index_by_uid(prefs, target_uid)]
             else:
                 # Untitled/duplicated tab: the close happens only if the Save As completes.
-                bpy.ops.wm.save_as_and_close_tab('INVOKE_DEFAULT', tab_uid=target_uid)
+                bpy.ops.smart_tabs.save_as_and_close_tab('INVOKE_DEFAULT', tab_uid=target_uid)
                 return {'FINISHED'}
 
         remember_closed_tab(target_item)
@@ -1938,9 +1941,9 @@ class WM_OT_close_blend_tab(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class WM_OT_save_as_and_close_tab(bpy.types.Operator):
+class SMART_TABS_OT_save_as_and_close_tab(bpy.types.Operator):
     """Save the active unsaved tab to a new .blend file, then close it (cancelling keeps the tab open)"""
-    bl_idname = "wm.save_as_and_close_tab"
+    bl_idname = "smart_tabs.save_as_and_close_tab"
     bl_label = "Save & Close Tab"
 
     tab_uid: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
@@ -1989,9 +1992,9 @@ class WM_OT_save_as_and_close_tab(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class WM_OT_discard_tab_changes(bpy.types.Operator):
+class SMART_TABS_OT_discard_tab_changes(bpy.types.Operator):
     """Throw away this tab's unsaved changes and go back to the saved .blend file"""
-    bl_idname = "wm.discard_tab_changes"
+    bl_idname = "smart_tabs.discard_tab_changes"
     bl_label = "Discard Unsaved Changes"
 
     index: IntProperty(default=-1)
@@ -2019,9 +2022,9 @@ class WM_OT_discard_tab_changes(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class WM_OT_save_all_tabs(bpy.types.Operator):
+class SMART_TABS_OT_save_all_tabs(bpy.types.Operator):
     """Save every tab with unsaved changes to its .blend file. Untitled tabs need a first Save As and are skipped"""
-    bl_idname = "wm.save_all_tabs"
+    bl_idname = "smart_tabs.save_all_tabs"
     bl_label = "Save All Tabs"
 
     def execute(self, context):
@@ -2070,9 +2073,9 @@ class WM_OT_save_all_tabs(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class WM_OT_reopen_closed_tab(bpy.types.Operator):
+class SMART_TABS_OT_reopen_closed_tab(bpy.types.Operator):
     """Open the most recently closed project tab again"""
-    bl_idname = "wm.reopen_closed_tab"
+    bl_idname = "smart_tabs.reopen_closed_tab"
     bl_label = "Reopen Closed Tab"
 
     def execute(self, context):
@@ -2101,13 +2104,13 @@ class WM_OT_reopen_closed_tab(bpy.types.Operator):
         item.display_name = (entry.get("display_name") if item.has_custom_label else "") or os.path.basename(entry["filepath"])
         item.is_pinned = bool(entry.get("is_pinned"))
         mark_prefs_dirty(context)
-        bpy.ops.wm.switch_blend_tab('INVOKE_DEFAULT', tab_uid=item.uid)
+        bpy.ops.smart_tabs.switch_blend_tab('INVOKE_DEFAULT', tab_uid=item.uid)
         return {'FINISHED'}
 
 
-class WM_OT_save_tab_aware(bpy.types.Operator):
+class SMART_TABS_OT_save_tab_aware(bpy.types.Operator):
     """Save active .blend project (opens Save As dialog automatically for Untitled or Duplicated tabs)"""
-    bl_idname = "wm.save_tab_aware"
+    bl_idname = "smart_tabs.save_tab_aware"
     bl_label = "Save Project Tab"
 
     def execute(self, context):
@@ -2127,9 +2130,9 @@ class WM_OT_save_tab_aware(bpy.types.Operator):
 # Operators: Tab Context Menu, Support Utilities & Batch Actions
 # -------------------------------------------------------------------
 
-class WM_OT_copy_support_email(bpy.types.Operator):
+class SMART_TABS_OT_copy_support_email(bpy.types.Operator):
     """Copy the Graph Team support email address to the system clipboard"""
-    bl_idname = "wm.copy_support_email"
+    bl_idname = "smart_tabs.copy_support_email"
     bl_label = "Copy Support Email"
 
     def execute(self, context):
@@ -2138,9 +2141,9 @@ class WM_OT_copy_support_email(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class WM_OT_open_tabs_config_folder(bpy.types.Operator):
+class SMART_TABS_OT_open_tabs_config_folder(bpy.types.Operator):
     """Open the folder where this extension stores sessions, the tab clipboard and unsaved tabs"""
-    bl_idname = "wm.open_tabs_config_folder"
+    bl_idname = "smart_tabs.open_tabs_config_folder"
     bl_label = "Open Data Folder"
 
     def execute(self, context):
@@ -2245,9 +2248,9 @@ class _BulkCloseTabsMixin:
         return {'FINISHED'}
 
 
-class WM_OT_close_other_tabs(_BulkCloseTabsMixin, bpy.types.Operator):
+class SMART_TABS_OT_close_other_tabs(_BulkCloseTabsMixin, bpy.types.Operator):
     """Close all unpinned project tabs except the specified tab"""
-    bl_idname = "wm.close_other_tabs"
+    bl_idname = "smart_tabs.close_other_tabs"
     bl_label = "Close Other Tabs"
 
     index: IntProperty(default=-1)
@@ -2262,9 +2265,9 @@ class WM_OT_close_other_tabs(_BulkCloseTabsMixin, bpy.types.Operator):
         return targets, keep_uid
 
 
-class WM_OT_close_tabs_to_right(_BulkCloseTabsMixin, bpy.types.Operator):
+class SMART_TABS_OT_close_tabs_to_right(_BulkCloseTabsMixin, bpy.types.Operator):
     """Close all unpinned project tabs to the right of the specified tab"""
-    bl_idname = "wm.close_tabs_to_right"
+    bl_idname = "smart_tabs.close_tabs_to_right"
     bl_label = "Close Tabs to the Right"
 
     index: IntProperty(default=-1)
@@ -2282,9 +2285,9 @@ class WM_OT_close_tabs_to_right(_BulkCloseTabsMixin, bpy.types.Operator):
         return targets, pivot_uid
 
 
-class WM_OT_copy_tab_filepath(bpy.types.Operator):
+class SMART_TABS_OT_copy_tab_filepath(bpy.types.Operator):
     """Copy the full .blend file path of this tab to the system clipboard"""
-    bl_idname = "wm.copy_tab_filepath"
+    bl_idname = "smart_tabs.copy_tab_filepath"
     bl_label = "Copy File Path"
 
     index: IntProperty(default=-1)
@@ -2310,9 +2313,9 @@ class WM_OT_copy_tab_filepath(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class WM_OT_open_tab_folder(bpy.types.Operator):
+class SMART_TABS_OT_open_tab_folder(bpy.types.Operator):
     """Open the folder containing this tab's .blend file in the system file browser"""
-    bl_idname = "wm.open_tab_folder"
+    bl_idname = "smart_tabs.open_tab_folder"
     bl_label = "Open Containing Folder"
 
     index: IntProperty(default=-1)
@@ -2347,28 +2350,28 @@ def draw_tab_context_menu_items(layout, prefs, tab_index):
     item = prefs.open_files[tab_index]
     total = len(prefs.open_files)
 
-    ren_op = layout.operator("wm.rename_project_tab", text="Rename Tab...", icon='OUTLINER_DATA_FONT')
+    ren_op = layout.operator("smart_tabs.rename_project_tab", text="Rename Tab...", icon='OUTLINER_DATA_FONT')
     ren_op.index = tab_index
 
-    dup_op = layout.operator("wm.duplicate_project_tab", text="Duplicate Tab", icon='DUPLICATE')
+    dup_op = layout.operator("smart_tabs.duplicate_project_tab", text="Duplicate Tab", icon='DUPLICATE')
     dup_op.index = tab_index
 
     pin_label = "Unpin Tab" if item.is_pinned else "Pin Tab"
     pin_icon = 'UNPINNED' if item.is_pinned else 'PINNED'
-    pin_op = layout.operator("wm.toggle_pin_blend_tab", text=pin_label, icon=pin_icon)
+    pin_op = layout.operator("smart_tabs.toggle_pin_blend_tab", text=pin_label, icon=pin_icon)
     pin_op.index = tab_index
 
     layout.separator()
 
     row_left = layout.row()
     row_left.enabled = (tab_index > 0)
-    left_op = row_left.operator("wm.move_blend_tab", text="Move Tab Left", icon='TRIA_LEFT')
+    left_op = row_left.operator("smart_tabs.move_blend_tab", text="Move Tab Left", icon='TRIA_LEFT')
     left_op.index = tab_index
     left_op.direction = -1
 
     row_right = layout.row()
     row_right.enabled = (tab_index < total - 1)
-    right_op = row_right.operator("wm.move_blend_tab", text="Move Tab Right", icon='TRIA_RIGHT')
+    right_op = row_right.operator("smart_tabs.move_blend_tab", text="Move Tab Right", icon='TRIA_RIGHT')
     right_op.index = tab_index
     right_op.direction = 1
 
@@ -2376,41 +2379,41 @@ def draw_tab_context_menu_items(layout, prefs, tab_index):
 
     row_path = layout.row()
     row_path.enabled = bool(item.filepath)
-    copy_path_op = row_path.operator("wm.copy_tab_filepath", text="Copy File Path", icon='COPYDOWN')
+    copy_path_op = row_path.operator("smart_tabs.copy_tab_filepath", text="Copy File Path", icon='COPYDOWN')
     copy_path_op.index = tab_index
 
     row_folder = layout.row()
     row_folder.enabled = bool(item.filepath and os.path.exists(item.filepath))
-    folder_op = row_folder.operator("wm.open_tab_folder", text="Open Containing Folder", icon='FILE_FOLDER')
+    folder_op = row_folder.operator("smart_tabs.open_tab_folder", text="Open Containing Folder", icon='FILE_FOLDER')
     folder_op.index = tab_index
 
     active_item, _ = get_active_tab_item(prefs)
     is_active = bool(active_item and active_item.uid == item.uid)
     row_discard = layout.row()
     row_discard.enabled = bool(item.filepath and is_tab_item_dirty(item, is_active))
-    discard_op = row_discard.operator("wm.discard_tab_changes", text="Discard Unsaved Changes", icon='LOOP_BACK')
+    discard_op = row_discard.operator("smart_tabs.discard_tab_changes", text="Discard Unsaved Changes", icon='LOOP_BACK')
     discard_op.index = tab_index
 
     layout.separator()
 
-    other_op = layout.operator("wm.close_other_tabs", text="Close Other Tabs", icon='PANEL_CLOSE')
+    other_op = layout.operator("smart_tabs.close_other_tabs", text="Close Other Tabs", icon='PANEL_CLOSE')
     other_op.index = tab_index
 
     right_close_row = layout.row()
     right_close_row.enabled = (tab_index < total - 1)
-    close_right_op = right_close_row.operator("wm.close_tabs_to_right", text="Close Tabs to the Right", icon='TRIA_RIGHT_BAR')
+    close_right_op = right_close_row.operator("smart_tabs.close_tabs_to_right", text="Close Tabs to the Right", icon='TRIA_RIGHT_BAR')
     close_right_op.index = tab_index
 
-    layout.operator("wm.close_unpinned_tabs", text="Close Unpinned Inactive Tabs", icon='BRUSH_DATA')
+    layout.operator("smart_tabs.close_unpinned_tabs", text="Close Unpinned Inactive Tabs", icon='BRUSH_DATA')
 
     layout.separator()
-    close_op = layout.operator("wm.close_blend_tab", text="Close Tab", icon='X')
+    close_op = layout.operator("smart_tabs.close_blend_tab", text="Close Tab", icon='X')
     close_op.index = tab_index
 
 
-class WM_OT_tab_context_menu(bpy.types.Operator):
+class SMART_TABS_OT_tab_context_menu(bpy.types.Operator):
     """Open the Project Tab Context Menu for this tab"""
-    bl_idname = "wm.tab_context_menu"
+    bl_idname = "smart_tabs.tab_context_menu"
     bl_label = "Tab Context Menu"
 
     index: IntProperty(default=-1)
@@ -2448,16 +2451,16 @@ def draw_button_context_menu_tab_actions(self, context):
         return
 
     tab_idx = -1
-    if isinstance(button_op, WM_OT_switch_blend_tab):
+    if isinstance(button_op, SMART_TABS_OT_switch_blend_tab):
         tab_idx = find_tab_index_by_uid(prefs, getattr(button_op, "tab_uid", ""))
     elif isinstance(
         button_op,
         (
-            WM_OT_close_blend_tab,
-            WM_OT_toggle_pin_blend_tab,
-            WM_OT_tab_context_menu,
-            WM_OT_rename_project_tab,
-            WM_OT_duplicate_project_tab,
+            SMART_TABS_OT_close_blend_tab,
+            SMART_TABS_OT_toggle_pin_blend_tab,
+            SMART_TABS_OT_tab_context_menu,
+            SMART_TABS_OT_rename_project_tab,
+            SMART_TABS_OT_duplicate_project_tab,
         ),
     ):
         idx_val = getattr(button_op, "index", -1)
@@ -2510,9 +2513,9 @@ def get_searchable_tabs_items(self, context):
     return _SEARCH_ENUM_CACHE
 
 
-class WM_OT_search_tabs_popup(bpy.types.Operator):
+class SMART_TABS_OT_search_tabs_popup(bpy.types.Operator):
     """Search and switch to any open tab"""
-    bl_idname = "wm.search_tabs_popup"
+    bl_idname = "smart_tabs.search_tabs_popup"
     bl_label = "Switch Project Tab..."
     bl_property = "target_tab"
 
@@ -2534,15 +2537,15 @@ class WM_OT_search_tabs_popup(bpy.types.Operator):
             return {'CANCELLED'}
 
         if prefs.tab_mode == 'FILES':
-            bpy.ops.wm.switch_blend_tab('INVOKE_DEFAULT', tab_uid=self.target_tab)
+            bpy.ops.smart_tabs.switch_blend_tab('INVOKE_DEFAULT', tab_uid=self.target_tab)
         else:
-            bpy.ops.wm.switch_scene_tab(scene_name=self.target_tab)
+            bpy.ops.smart_tabs.switch_scene_tab(scene_name=self.target_tab)
         return {'FINISHED'}
 
 
-class WM_OT_cycle_tabs(bpy.types.Operator):
+class SMART_TABS_OT_cycle_tabs(bpy.types.Operator):
     """Cycle forward or backward through open project or Scene tabs"""
-    bl_idname = "wm.cycle_tabs"
+    bl_idname = "smart_tabs.cycle_tabs"
     bl_label = "Cycle Project/Scene Tabs"
 
     delta: IntProperty(
@@ -2565,7 +2568,7 @@ class WM_OT_cycle_tabs(bpy.types.Operator):
             next_idx = (current_idx + self.delta) % total if current_idx != -1 else 0
             target_item = prefs.open_files[next_idx]
 
-            bpy.ops.wm.switch_blend_tab('INVOKE_DEFAULT', tab_uid=target_item.uid)
+            bpy.ops.smart_tabs.switch_blend_tab('INVOKE_DEFAULT', tab_uid=target_item.uid)
             return {'FINISHED'}
 
         elif prefs.tab_mode == 'SCENES':
@@ -2586,9 +2589,9 @@ class WM_OT_cycle_tabs(bpy.types.Operator):
 # Operators: Tab Management (Open, Pin, Reorder, Clean, Sessions)
 # -------------------------------------------------------------------
 
-class WM_OT_add_blend_tab(bpy.types.Operator):
+class SMART_TABS_OT_add_blend_tab(bpy.types.Operator):
     """Open an existing .blend file in a new project tab"""
-    bl_idname = "wm.add_blend_tab"
+    bl_idname = "smart_tabs.add_blend_tab"
     bl_label = "Open Project in New Tab..."
 
     filepath: StringProperty(subtype='FILE_PATH')
@@ -2625,14 +2628,14 @@ class WM_OT_add_blend_tab(bpy.types.Operator):
             mark_prefs_dirty(context)
 
         if self.switch_immediately:
-            bpy.ops.wm.switch_blend_tab('INVOKE_DEFAULT', tab_uid=target_item.uid)
+            bpy.ops.smart_tabs.switch_blend_tab('INVOKE_DEFAULT', tab_uid=target_item.uid)
 
         return {'FINISHED'}
 
 
-class WM_OT_toggle_pin_blend_tab(bpy.types.Operator):
+class SMART_TABS_OT_toggle_pin_blend_tab(bpy.types.Operator):
     """Toggle pin lock on a project tab to protect it from bulk closing"""
-    bl_idname = "wm.toggle_pin_blend_tab"
+    bl_idname = "smart_tabs.toggle_pin_blend_tab"
     bl_label = "Pin / Unpin Project Tab"
 
     index: IntProperty()
@@ -2646,9 +2649,9 @@ class WM_OT_toggle_pin_blend_tab(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class WM_OT_move_blend_tab(bpy.types.Operator):
+class SMART_TABS_OT_move_blend_tab(bpy.types.Operator):
     """Reorder a project tab left/up or right/down in the tab bar"""
-    bl_idname = "wm.move_blend_tab"
+    bl_idname = "smart_tabs.move_blend_tab"
     bl_label = "Move Project Tab"
 
     index: IntProperty()
@@ -2665,9 +2668,9 @@ class WM_OT_move_blend_tab(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class WM_OT_close_unpinned_tabs(_BulkCloseTabsMixin, bpy.types.Operator):
+class SMART_TABS_OT_close_unpinned_tabs(_BulkCloseTabsMixin, bpy.types.Operator):
     """Close all unpinned inactive tabs"""
-    bl_idname = "wm.close_unpinned_tabs"
+    bl_idname = "smart_tabs.close_unpinned_tabs"
     bl_label = "Close Other Unpinned Tabs"
 
     def _collect_targets(self, prefs):
@@ -2677,9 +2680,9 @@ class WM_OT_close_unpinned_tabs(_BulkCloseTabsMixin, bpy.types.Operator):
         return targets, active_uid
 
 
-class WM_OT_clean_missing_tabs(bpy.types.Operator):
+class SMART_TABS_OT_clean_missing_tabs(bpy.types.Operator):
     """Remove any tabs whose saved .blend file no longer exists on disk"""
-    bl_idname = "wm.clean_missing_tabs"
+    bl_idname = "smart_tabs.clean_missing_tabs"
     bl_label = "Clean Missing File Tabs"
 
     def execute(self, context):
@@ -2700,9 +2703,9 @@ class WM_OT_clean_missing_tabs(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class WM_OT_save_tab_session(bpy.types.Operator):
+class SMART_TABS_OT_save_tab_session(bpy.types.Operator):
     """Save the current list of open .blend tabs as a named session preset"""
-    bl_idname = "wm.save_tab_session"
+    bl_idname = "smart_tabs.save_tab_session"
     bl_label = "Save Tab Session"
 
     def execute(self, context):
@@ -2751,9 +2754,9 @@ class WM_OT_save_tab_session(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class WM_OT_load_tab_session(bpy.types.Operator):
+class SMART_TABS_OT_load_tab_session(bpy.types.Operator):
     """Load a saved group of .blend project tabs"""
-    bl_idname = "wm.load_tab_session"
+    bl_idname = "smart_tabs.load_tab_session"
     bl_label = "Load Tab Session"
 
     replace_current: BoolProperty(
@@ -2810,9 +2813,9 @@ class WM_OT_load_tab_session(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class WM_OT_delete_tab_session(bpy.types.Operator):
+class SMART_TABS_OT_delete_tab_session(bpy.types.Operator):
     """Delete the selected saved tab session preset"""
-    bl_idname = "wm.delete_tab_session"
+    bl_idname = "smart_tabs.delete_tab_session"
     bl_label = "Delete Saved Session"
 
     def execute(self, context):
@@ -2840,9 +2843,9 @@ class WM_OT_delete_tab_session(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class WM_OT_switch_scene_tab(bpy.types.Operator):
+class SMART_TABS_OT_switch_scene_tab(bpy.types.Operator):
     """Switch active Scene in the current window"""
-    bl_idname = "wm.switch_scene_tab"
+    bl_idname = "smart_tabs.switch_scene_tab"
     bl_label = "Switch Scene Tab"
 
     scene_name: StringProperty()
@@ -3057,28 +3060,28 @@ class VIEW3D_MT_smart_tabs_menu(bpy.types.Menu):
         layout.operator_context = 'INVOKE_DEFAULT'
         prefs = get_addon_prefs(context)
 
-        layout.operator("wm.new_project_tab", text="New Tab", icon='FILE_NEW')
-        dup_op = layout.operator("wm.duplicate_project_tab", text="Duplicate Tab", icon='DUPLICATE')
+        layout.operator("smart_tabs.new_project_tab", text="New Tab", icon='FILE_NEW')
+        dup_op = layout.operator("smart_tabs.duplicate_project_tab", text="Duplicate Tab", icon='DUPLICATE')
         dup_op.index = -1
-        ren_op = layout.operator("wm.rename_project_tab", text="Rename Tab...", icon='OUTLINER_DATA_FONT')
+        ren_op = layout.operator("smart_tabs.rename_project_tab", text="Rename Tab...", icon='OUTLINER_DATA_FONT')
         ren_op.index = -1
-        layout.operator("wm.add_blend_tab", text="Open in New Tab...", icon='FILE_FOLDER')
-        layout.operator("wm.search_tabs_popup", text="Search Tabs...", icon='VIEWZOOM')
+        layout.operator("smart_tabs.add_blend_tab", text="Open in New Tab...", icon='FILE_FOLDER')
+        layout.operator("smart_tabs.search_tabs_popup", text="Search Tabs...", icon='VIEWZOOM')
         row = layout.row()
         row.enabled = bool(load_closed_tabs())
-        row.operator("wm.reopen_closed_tab", text="Reopen Closed Tab", icon='LOOP_BACK')
-        layout.operator("wm.save_all_tabs", text="Save All Tabs", icon='FILE_TICK')
+        row.operator("smart_tabs.reopen_closed_tab", text="Reopen Closed Tab", icon='LOOP_BACK')
+        layout.operator("smart_tabs.save_all_tabs", text="Save All Tabs", icon='FILE_TICK')
         layout.separator()
 
         if prefs and prefs.tab_mode == 'FILES':
             _active_item, active_idx = get_active_tab_item(prefs)
             if active_idx != -1:
-                ctx_op = layout.operator("wm.tab_context_menu", text="Active Tab Actions...", icon='PREFERENCES')
+                ctx_op = layout.operator("smart_tabs.tab_context_menu", text="Active Tab Actions...", icon='PREFERENCES')
                 ctx_op.index = active_idx
                 layout.separator()
 
-        layout.operator("wm.copy_tab_data", text="Copy to Tab Clipboard", icon='COPYDOWN')
-        layout.operator("wm.paste_tab_data", text="Paste from Tab Clipboard", icon='PASTEDOWN')
+        layout.operator("smart_tabs.copy_tab_data", text="Copy to Tab Clipboard", icon='COPYDOWN')
+        layout.operator("smart_tabs.paste_tab_data", text="Paste from Tab Clipboard", icon='PASTEDOWN')
         layout.separator()
 
         if prefs:
@@ -3088,9 +3091,9 @@ class VIEW3D_MT_smart_tabs_menu(bpy.types.Menu):
             layout.prop(prefs, "reuse_existing_materials")
             layout.separator()
 
-        layout.operator("wm.close_other_tabs", text="Close Other Tabs", icon='PANEL_CLOSE').index = -1
-        layout.operator("wm.close_unpinned_tabs", text="Close Unpinned Inactive Tabs", icon='BRUSH_DATA')
-        layout.operator("wm.clean_missing_tabs", text="Clean Missing File Tabs", icon='TRASH')
+        layout.operator("smart_tabs.close_other_tabs", text="Close Other Tabs", icon='PANEL_CLOSE').index = -1
+        layout.operator("smart_tabs.close_unpinned_tabs", text="Close Unpinned Inactive Tabs", icon='BRUSH_DATA')
+        layout.operator("smart_tabs.clean_missing_tabs", text="Clean Missing File Tabs", icon='TRASH')
 
 
 def render_project_tab_strip(layout, context, prefs):
@@ -3115,7 +3118,7 @@ def render_project_tab_strip(layout, context, prefs):
             )
 
             switch_op = tab_unit.operator(
-                "wm.switch_blend_tab",
+                "smart_tabs.switch_blend_tab",
                 text=tab_label,
                 depress=is_active,
                 emboss=True,
@@ -3125,7 +3128,7 @@ def render_project_tab_strip(layout, context, prefs):
             switch_op.filepath = item.filepath
 
             close_op = tab_unit.operator(
-                "wm.close_blend_tab",
+                "smart_tabs.close_blend_tab",
                 text="",
                 icon='X',
                 depress=is_active,
@@ -3138,11 +3141,11 @@ def render_project_tab_strip(layout, context, prefs):
         active_uid = active_item.uid if active_item else ""
         unsaved = [it for it in prefs.open_files if is_tab_item_dirty(it, it.uid == active_uid)]
         if any(it.uid != active_uid for it in unsaved):
-            row.operator("wm.save_all_tabs", text=f"{len(unsaved)} unsaved", icon='ERROR')
+            row.operator("smart_tabs.save_all_tabs", text=f"{len(unsaved)} unsaved", icon='ERROR')
             row.separator(factor=0.3)
 
-        row.operator("wm.new_project_tab", text="", icon='ADD', emboss=True)
-        dup_top = row.operator("wm.duplicate_project_tab", text="", icon='DUPLICATE', emboss=True)
+        row.operator("smart_tabs.new_project_tab", text="", icon='ADD', emboss=True)
+        dup_top = row.operator("smart_tabs.duplicate_project_tab", text="", icon='DUPLICATE', emboss=True)
         dup_top.index = -1
         row.menu("VIEW3D_MT_smart_tabs_menu", text="", icon='DOWNARROW_HLT')
 
@@ -3151,7 +3154,7 @@ def render_project_tab_strip(layout, context, prefs):
         for scene in bpy.data.scenes:
             is_active = (scene == active_scene)
             op = row.operator(
-                "wm.switch_scene_tab",
+                "smart_tabs.switch_scene_tab",
                 text=f" {scene.name} ",
                 depress=is_active,
                 emboss=True,
@@ -3161,7 +3164,7 @@ def render_project_tab_strip(layout, context, prefs):
             row.separator(factor=0.3)
 
         row.operator("scene.new", text="", icon='ADD', emboss=True)
-        dup_scn = row.operator("wm.duplicate_project_tab", text="", icon='DUPLICATE', emboss=True)
+        dup_scn = row.operator("smart_tabs.duplicate_project_tab", text="", icon='DUPLICATE', emboss=True)
         dup_scn.index = -1
         row.menu("VIEW3D_MT_smart_tabs_menu", text="", icon='DOWNARROW_HLT')
 
@@ -3187,7 +3190,7 @@ def draw_window_menu_tabs(self, context):
         is_active = bool(active_item and item.uid == active_item.uid)
         star = "*" if is_tab_item_dirty(item, is_active) else ""
         op = layout.operator(
-            "wm.switch_blend_tab",
+            "smart_tabs.switch_blend_tab",
             text=f"{item.display_name}{star}",
             icon='CHECKMARK' if is_active else 'FILE_BLEND',
         )
@@ -3211,13 +3214,13 @@ class VIEW3D_PT_smart_tabs_panel(bpy.types.Panel):
             return
 
         top_row = layout.row(align=True)
-        top_row.operator("wm.new_project_tab", text="New", icon='FILE_NEW')
-        dup_btn = top_row.operator("wm.duplicate_project_tab", text="Duplicate", icon='DUPLICATE')
+        top_row.operator("smart_tabs.new_project_tab", text="New", icon='FILE_NEW')
+        dup_btn = top_row.operator("smart_tabs.duplicate_project_tab", text="Duplicate", icon='DUPLICATE')
         dup_btn.index = -1
-        ren_btn = top_row.operator("wm.rename_project_tab", text="Rename", icon='OUTLINER_DATA_FONT')
+        ren_btn = top_row.operator("smart_tabs.rename_project_tab", text="Rename", icon='OUTLINER_DATA_FONT')
         ren_btn.index = -1
-        top_row.operator("wm.add_blend_tab", text="Open", icon='FILE_FOLDER')
-        top_row.operator("wm.search_tabs_popup", text="", icon='VIEWZOOM')
+        top_row.operator("smart_tabs.add_blend_tab", text="Open", icon='FILE_FOLDER')
+        top_row.operator("smart_tabs.search_tabs_popup", text="", icon='VIEWZOOM')
 
         disp_box = layout.box()
         disp_box.prop(prefs, "tab_mode", expand=True)
@@ -3236,7 +3239,7 @@ class VIEW3D_PT_smart_tabs_panel(bpy.types.Panel):
                     row = list_box.row(align=True)
 
                     pin_op = row.operator(
-                        "wm.toggle_pin_blend_tab",
+                        "smart_tabs.toggle_pin_blend_tab",
                         text="",
                         icon='PINNED' if item.is_pinned else 'UNPINNED',
                         depress=item.is_pinned,
@@ -3244,41 +3247,41 @@ class VIEW3D_PT_smart_tabs_panel(bpy.types.Panel):
                     pin_op.index = idx
 
                     switch_op = row.operator(
-                        "wm.switch_blend_tab",
+                        "smart_tabs.switch_blend_tab",
                         text=f"{item.display_name}{star}",
                         depress=is_active,
                     )
                     switch_op.tab_uid = item.uid
                     switch_op.filepath = item.filepath
 
-                    ren_row_op = row.operator("wm.rename_project_tab", text="", icon='OUTLINER_DATA_FONT')
+                    ren_row_op = row.operator("smart_tabs.rename_project_tab", text="", icon='OUTLINER_DATA_FONT')
                     ren_row_op.index = idx
 
-                    dup_row_op = row.operator("wm.duplicate_project_tab", text="", icon='DUPLICATE')
+                    dup_row_op = row.operator("smart_tabs.duplicate_project_tab", text="", icon='DUPLICATE')
                     dup_row_op.index = idx
 
-                    ctx_row_op = row.operator("wm.tab_context_menu", text="", icon='DOWNARROW_HLT')
+                    ctx_row_op = row.operator("smart_tabs.tab_context_menu", text="", icon='DOWNARROW_HLT')
                     ctx_row_op.index = idx
 
-                    close_op = row.operator("wm.close_blend_tab", text="", icon='X')
+                    close_op = row.operator("smart_tabs.close_blend_tab", text="", icon='X')
                     close_op.index = idx
 
                 maint_row = list_box.row(align=True)
-                maint_row.operator("wm.close_other_tabs", text="Close Others", icon='PANEL_CLOSE').index = -1
-                maint_row.operator("wm.close_unpinned_tabs", text="Close Unpinned", icon='BRUSH_DATA')
-                maint_row.operator("wm.clean_missing_tabs", text="Clean Missing", icon='TRASH')
+                maint_row.operator("smart_tabs.close_other_tabs", text="Close Others", icon='PANEL_CLOSE').index = -1
+                maint_row.operator("smart_tabs.close_unpinned_tabs", text="Close Unpinned", icon='BRUSH_DATA')
+                maint_row.operator("smart_tabs.clean_missing_tabs", text="Clean Missing", icon='TRASH')
                 save_row = list_box.row(align=True)
-                save_row.operator("wm.save_all_tabs", text="Save All", icon='FILE_TICK')
+                save_row.operator("smart_tabs.save_all_tabs", text="Save All", icon='FILE_TICK')
                 reopen = save_row.row(align=True)
                 reopen.enabled = bool(load_closed_tabs())
-                reopen.operator("wm.reopen_closed_tab", text="Reopen Closed", icon='LOOP_BACK')
+                reopen.operator("smart_tabs.reopen_closed_tab", text="Reopen Closed", icon='LOOP_BACK')
 
         clip_box = layout.box()
         clip_box.label(text="Asset & Material Transfer:", icon='MATERIAL')
         btn_row = clip_box.row(align=True)
         btn_row.scale_y = 1.15
-        btn_row.operator("wm.copy_tab_data", text="Copy", icon='COPYDOWN')
-        btn_row.operator("wm.paste_tab_data", text="Paste", icon='PASTEDOWN')
+        btn_row.operator("smart_tabs.copy_tab_data", text="Copy", icon='COPYDOWN')
+        btn_row.operator("smart_tabs.paste_tab_data", text="Paste", icon='PASTEDOWN')
 
         col_clip = clip_box.column(align=True)
         col_clip.prop(prefs, "override_standard_copy_paste")
@@ -3300,12 +3303,12 @@ class VIEW3D_PT_smart_tabs_panel(bpy.types.Panel):
         sess_box.label(text="Project Tab Sessions:", icon='BOOKMARKS')
         save_row = sess_box.row(align=True)
         save_row.prop(prefs, "session_name_input", text="")
-        save_row.operator("wm.save_tab_session", text="Save", icon='FILE_TICK')
+        save_row.operator("smart_tabs.save_tab_session", text="Save", icon='FILE_TICK')
 
         load_row = sess_box.row(align=True)
         load_row.prop(prefs, "selected_session", text="")
-        load_row.operator("wm.load_tab_session", text="Load", icon='IMPORT')
-        load_row.operator("wm.delete_tab_session", text="", icon='TRASH')
+        load_row.operator("smart_tabs.load_tab_session", text="Load", icon='IMPORT')
+        load_row.operator("smart_tabs.delete_tab_session", text="", icon='TRASH')
 
 
 class VIEW3D_PT_smart_tabs_about_panel(bpy.types.Panel):
@@ -3331,39 +3334,39 @@ addon_keymaps = []
 classes = (
     TAB_PG_file_item,
     TAB_AddonPreferences,
-    WM_OT_copy_tab_data,
-    WM_OT_paste_tab_data,
-    WM_OT_new_project_tab,
-    WM_OT_duplicate_project_tab,
-    WM_OT_rename_project_tab,
-    WM_OT_switch_blend_tab,
+    SMART_TABS_OT_copy_tab_data,
+    SMART_TABS_OT_paste_tab_data,
+    SMART_TABS_OT_new_project_tab,
+    SMART_TABS_OT_duplicate_project_tab,
+    SMART_TABS_OT_rename_project_tab,
+    SMART_TABS_OT_switch_blend_tab,
     OBJECT_OT_smart_tabs_copy_attributes,
     OBJECT_OT_smart_tabs_paste_attributes,
     VIEW3D_MT_smart_tabs_copy_paste,
-    WM_OT_discard_tab_changes,
-    WM_OT_close_blend_tab,
-    WM_OT_save_as_and_close_tab,
-    WM_OT_save_tab_aware,
-    WM_OT_copy_support_email,
-    WM_OT_open_tabs_config_folder,
-    WM_OT_close_other_tabs,
-    WM_OT_close_tabs_to_right,
-    WM_OT_copy_tab_filepath,
-    WM_OT_open_tab_folder,
-    WM_OT_tab_context_menu,
-    WM_OT_search_tabs_popup,
-    WM_OT_cycle_tabs,
-    WM_OT_add_blend_tab,
-    WM_OT_toggle_pin_blend_tab,
-    WM_OT_move_blend_tab,
-    WM_OT_close_unpinned_tabs,
-    WM_OT_clean_missing_tabs,
-    WM_OT_save_all_tabs,
-    WM_OT_reopen_closed_tab,
-    WM_OT_save_tab_session,
-    WM_OT_load_tab_session,
-    WM_OT_delete_tab_session,
-    WM_OT_switch_scene_tab,
+    SMART_TABS_OT_discard_tab_changes,
+    SMART_TABS_OT_close_blend_tab,
+    SMART_TABS_OT_save_as_and_close_tab,
+    SMART_TABS_OT_save_tab_aware,
+    SMART_TABS_OT_copy_support_email,
+    SMART_TABS_OT_open_tabs_config_folder,
+    SMART_TABS_OT_close_other_tabs,
+    SMART_TABS_OT_close_tabs_to_right,
+    SMART_TABS_OT_copy_tab_filepath,
+    SMART_TABS_OT_open_tab_folder,
+    SMART_TABS_OT_tab_context_menu,
+    SMART_TABS_OT_search_tabs_popup,
+    SMART_TABS_OT_cycle_tabs,
+    SMART_TABS_OT_add_blend_tab,
+    SMART_TABS_OT_toggle_pin_blend_tab,
+    SMART_TABS_OT_move_blend_tab,
+    SMART_TABS_OT_close_unpinned_tabs,
+    SMART_TABS_OT_clean_missing_tabs,
+    SMART_TABS_OT_save_all_tabs,
+    SMART_TABS_OT_reopen_closed_tab,
+    SMART_TABS_OT_save_tab_session,
+    SMART_TABS_OT_load_tab_session,
+    SMART_TABS_OT_delete_tab_session,
+    SMART_TABS_OT_switch_scene_tab,
     VIEW3D_MT_smart_tabs_menu,
     VIEW3D_PT_smart_tabs_panel,
     VIEW3D_PT_smart_tabs_about_panel,
@@ -3378,69 +3381,69 @@ def register_keymaps():
 
     km_win = kc.keymaps.new(name='Window', space_type='EMPTY')
 
-    kmi_next = km_win.keymap_items.new(WM_OT_cycle_tabs.bl_idname, 'TAB', 'PRESS', ctrl=True)
+    kmi_next = km_win.keymap_items.new(SMART_TABS_OT_cycle_tabs.bl_idname, 'TAB', 'PRESS', ctrl=True)
     kmi_next.properties.delta = 1
     addon_keymaps.append((km_win, kmi_next))
 
-    kmi_pgdn = km_win.keymap_items.new(WM_OT_cycle_tabs.bl_idname, 'PAGE_DOWN', 'PRESS', ctrl=True)
+    kmi_pgdn = km_win.keymap_items.new(SMART_TABS_OT_cycle_tabs.bl_idname, 'PAGE_DOWN', 'PRESS', ctrl=True)
     kmi_pgdn.properties.delta = 1
     addon_keymaps.append((km_win, kmi_pgdn))
 
-    kmi_prev = km_win.keymap_items.new(WM_OT_cycle_tabs.bl_idname, 'TAB', 'PRESS', ctrl=True, shift=True)
+    kmi_prev = km_win.keymap_items.new(SMART_TABS_OT_cycle_tabs.bl_idname, 'TAB', 'PRESS', ctrl=True, shift=True)
     kmi_prev.properties.delta = -1
     addon_keymaps.append((km_win, kmi_prev))
 
-    kmi_pgup = km_win.keymap_items.new(WM_OT_cycle_tabs.bl_idname, 'PAGE_UP', 'PRESS', ctrl=True)
+    kmi_pgup = km_win.keymap_items.new(SMART_TABS_OT_cycle_tabs.bl_idname, 'PAGE_UP', 'PRESS', ctrl=True)
     kmi_pgup.properties.delta = -1
     addon_keymaps.append((km_win, kmi_pgup))
 
-    kmi_search = km_win.keymap_items.new(WM_OT_search_tabs_popup.bl_idname, 'T', 'PRESS', ctrl=True, shift=True)
+    kmi_search = km_win.keymap_items.new(SMART_TABS_OT_search_tabs_popup.bl_idname, 'T', 'PRESS', ctrl=True, shift=True)
     addon_keymaps.append((km_win, kmi_search))
 
-    kmi_altv = km_win.keymap_items.new(WM_OT_search_tabs_popup.bl_idname, 'V', 'PRESS', alt=True)
+    kmi_altv = km_win.keymap_items.new(SMART_TABS_OT_search_tabs_popup.bl_idname, 'V', 'PRESS', alt=True)
     addon_keymaps.append((km_win, kmi_altv))
 
-    kmi_new_tab = km_win.keymap_items.new(WM_OT_new_project_tab.bl_idname, 'N', 'PRESS', ctrl=True, alt=True)
+    kmi_new_tab = km_win.keymap_items.new(SMART_TABS_OT_new_project_tab.bl_idname, 'N', 'PRESS', ctrl=True, alt=True)
     addon_keymaps.append((km_win, kmi_new_tab))
 
-    kmi_dup_tab = km_win.keymap_items.new(WM_OT_duplicate_project_tab.bl_idname, 'D', 'PRESS', ctrl=True, alt=True)
+    kmi_dup_tab = km_win.keymap_items.new(SMART_TABS_OT_duplicate_project_tab.bl_idname, 'D', 'PRESS', ctrl=True, alt=True)
     kmi_dup_tab.properties.index = -1
     addon_keymaps.append((km_win, kmi_dup_tab))
 
-    kmi_ren_tab = km_win.keymap_items.new(WM_OT_rename_project_tab.bl_idname, 'R', 'PRESS', ctrl=True, alt=True)
+    kmi_ren_tab = km_win.keymap_items.new(SMART_TABS_OT_rename_project_tab.bl_idname, 'R', 'PRESS', ctrl=True, alt=True)
     kmi_ren_tab.properties.index = -1
     addon_keymaps.append((km_win, kmi_ren_tab))
 
-    kmi_open_tab = km_win.keymap_items.new(WM_OT_add_blend_tab.bl_idname, 'O', 'PRESS', ctrl=True, shift=True)
+    kmi_open_tab = km_win.keymap_items.new(SMART_TABS_OT_add_blend_tab.bl_idname, 'O', 'PRESS', ctrl=True, shift=True)
     addon_keymaps.append((km_win, kmi_open_tab))
 
-    kmi_save = km_win.keymap_items.new(WM_OT_save_tab_aware.bl_idname, 'S', 'PRESS', ctrl=True)
+    kmi_save = km_win.keymap_items.new(SMART_TABS_OT_save_tab_aware.bl_idname, 'S', 'PRESS', ctrl=True)
     addon_keymaps.append((km_win, kmi_save))
 
-    kmi_save_all = km_win.keymap_items.new(WM_OT_save_all_tabs.bl_idname, 'S', 'PRESS', ctrl=True, alt=True)
+    kmi_save_all = km_win.keymap_items.new(SMART_TABS_OT_save_all_tabs.bl_idname, 'S', 'PRESS', ctrl=True, alt=True)
     addon_keymaps.append((km_win, kmi_save_all))
 
-    kmi_reopen = km_win.keymap_items.new(WM_OT_reopen_closed_tab.bl_idname, 'T', 'PRESS', ctrl=True, alt=True)
+    kmi_reopen = km_win.keymap_items.new(SMART_TABS_OT_reopen_closed_tab.bl_idname, 'T', 'PRESS', ctrl=True, alt=True)
     addon_keymaps.append((km_win, kmi_reopen))
 
-    kmi_alt_copy = km_win.keymap_items.new(WM_OT_copy_tab_data.bl_idname, 'C', 'PRESS', ctrl=True, alt=True)
+    kmi_alt_copy = km_win.keymap_items.new(SMART_TABS_OT_copy_tab_data.bl_idname, 'C', 'PRESS', ctrl=True, alt=True)
     addon_keymaps.append((km_win, kmi_alt_copy))
 
-    kmi_alt_paste = km_win.keymap_items.new(WM_OT_paste_tab_data.bl_idname, 'V', 'PRESS', ctrl=True, alt=True)
+    kmi_alt_paste = km_win.keymap_items.new(SMART_TABS_OT_paste_tab_data.bl_idname, 'V', 'PRESS', ctrl=True, alt=True)
     addon_keymaps.append((km_win, kmi_alt_paste))
 
     km_3d = kc.keymaps.new(name='3D View', space_type='VIEW_3D')
-    kmi_3d_copy = km_3d.keymap_items.new(WM_OT_copy_tab_data.bl_idname, 'C', 'PRESS', ctrl=True)
+    kmi_3d_copy = km_3d.keymap_items.new(SMART_TABS_OT_copy_tab_data.bl_idname, 'C', 'PRESS', ctrl=True)
     addon_keymaps.append((km_3d, kmi_3d_copy))
 
-    kmi_3d_paste = km_3d.keymap_items.new(WM_OT_paste_tab_data.bl_idname, 'V', 'PRESS', ctrl=True)
+    kmi_3d_paste = km_3d.keymap_items.new(SMART_TABS_OT_paste_tab_data.bl_idname, 'V', 'PRESS', ctrl=True)
     addon_keymaps.append((km_3d, kmi_3d_paste))
 
     km_out = kc.keymaps.new(name='Outliner', space_type='OUTLINER')
-    kmi_out_copy = km_out.keymap_items.new(WM_OT_copy_tab_data.bl_idname, 'C', 'PRESS', ctrl=True)
+    kmi_out_copy = km_out.keymap_items.new(SMART_TABS_OT_copy_tab_data.bl_idname, 'C', 'PRESS', ctrl=True)
     addon_keymaps.append((km_out, kmi_out_copy))
 
-    kmi_out_paste = km_out.keymap_items.new(WM_OT_paste_tab_data.bl_idname, 'V', 'PRESS', ctrl=True)
+    kmi_out_paste = km_out.keymap_items.new(SMART_TABS_OT_paste_tab_data.bl_idname, 'V', 'PRESS', ctrl=True)
     addon_keymaps.append((km_out, kmi_out_paste))
 
 

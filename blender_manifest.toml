@@ -1,14 +1,28 @@
 schema_version = "1.0.0"
 id = "smart_tabs"
-version = "1.0.0"
+version = "1.1.0"
 name = "Smart Tabs"
 tagline = "Project and scene tabs, tab duplication and cross-file copy"
 maintainer = "Graph Team <graph.support@gmail.com>"
 type = "add-on"
+website = "https://github.com/graphteam-dev/Smart-Tabs"
+tags = ["User Interface", "3D View", "Pipeline"]
 blender_version_min = "4.2.0"
 license = [
-  "SPDX:GPL-2.0-or-later",
+  "SPDX:GPL-3.0-or-later",
+]
+copyright = [
+  "2026 Graph Team",
 ]
 
 [permissions]
 files = "Store tab sessions, clipboard and unsaved tab buffers"
+clipboard = "Copy a tab's file path or the support email address"
+
+[build]
+paths_exclude_pattern = [
+  "__pycache__/",
+  "._*",
+  ".DS_Store",
+  "/NOTICE.txt",
+]

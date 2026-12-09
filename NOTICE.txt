@@ -22,7 +22,7 @@ Use Smart Tabs for any project, including paid client work. What you make
 with it is yours.
 
 LICENSE
-Smart Tabs is licensed under the GNU General Public License, version 2 or
+Smart Tabs is licensed under the GNU General Public License, version 3 or
 (at your option) any later version. See the license file included with it. Anyone who
 shares or sells a version must keep it under the GPL, keep the copyright
 notices, and provide the source code. The request above is a request from the
