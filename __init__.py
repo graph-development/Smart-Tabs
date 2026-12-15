@@ -19,10 +19,12 @@ from bpy.props import (
 )
 from bpy.app.handlers import persistent
 
+from . import gt_updates  # github build only
+
 ADDON_NAME = "Smart Tabs"
-ADDON_VERSION = "1.1.0"
+ADDON_VERSION = "1.2.0"
 ADDON_AUTHOR = "Graph Team"
-ADDON_CONTACT = "https://github.com/graph-development/Smart-Tabs/issues"
+ADDON_SUPPORT_URL = "https://github.com/graph-development/Smart-Tabs/issues"
 
 # Global caches to prevent Blender C-RNA garbage collection glitches on dynamic EnumProperties
 _SESSION_ENUM_CACHE = []
@@ -113,9 +115,145 @@ def tag_redraw_all_tab_bars(context=None):
                     area.tag_redraw()
 
 
+DATA_SUBPATH = "graph_team/smart_tabs"
+MIGRATION_MARKER = ".smart_tabs_migrated"
+_CONFIG_DIR_CACHE = None
+# Data folders used by earlier versions (or a previous custom folder). Their files were copied
+# into the current folder; tabs that still point at them keep working.
+_LEGACY_DIRS = []
+
+
+def _legacy_extension_dirs():
+    """Per-install folders used before 1.2.0: extensions/.user/<repo>/smart_tabs, this repo first."""
+    dirs = []
+    current = None
+    try:
+        current = bpy.utils.extension_path_user(__package__, create=False)
+    except Exception:
+        current = None
+    if current:
+        dirs.append(current)
+        base = os.path.dirname(os.path.dirname(current))          # .../extensions/.user
+        try:
+            for repo in sorted(os.listdir(base)):
+                d = os.path.join(base, repo, "smart_tabs")
+                if os.path.isdir(d) and os.path.normcase(os.path.normpath(d)) != os.path.normcase(os.path.normpath(current)):
+                    dirs.append(d)
+        except Exception:
+            pass
+    return dirs
+
+
+def _copy_missing(src, dst):
+    """Copy every file from src into dst, never overwriting a file that already exists."""
+    copied = 0
+    for root, _dirs, files in os.walk(src):
+        out = os.path.normpath(os.path.join(dst, os.path.relpath(root, src)))
+        for name in files:
+            if name.startswith("._") or name == MIGRATION_MARKER:
+                continue
+            target = os.path.join(out, name)
+            if os.path.exists(target):
+                continue
+            try:
+                os.makedirs(out, exist_ok=True)
+                shutil.copy2(os.path.join(root, name), target)
+                copied += 1
+            except Exception as exc:
+                print(f"[{ADDON_NAME}] could not copy {name}: {exc}")
+    return copied
+
+
+def _same_dir(a, b):
+    return os.path.normcase(os.path.normpath(os.path.abspath(a))) == os.path.normcase(os.path.normpath(os.path.abspath(b)))
+
+
+def _migrate_into(target, sources):
+    """One-time copy of older data into target; a marker file stops it from running again."""
+    marker = os.path.join(target, MIGRATION_MARKER)
+    if os.path.exists(marker):
+        return
+    total = 0
+    for src in sources:
+        if src and os.path.isdir(src) and not _same_dir(src, target):
+            total += _copy_missing(src, target)
+    try:
+        with open(marker, "w", encoding="utf-8") as f:
+            json.dump({"version": ADDON_VERSION, "copied_files": total, "from": [d for d in sources if d]}, f, indent=2)
+    except Exception as exc:
+        print(f"[{ADDON_NAME}] could not write migration marker: {exc}")
+
+
+def default_data_dir():
+    """Blender's config folder: kept when the add-on is reinstalled and copied to new Blender versions."""
+    return bpy.utils.user_resource('CONFIG', path=DATA_SUBPATH, create=True)
+
+
 def get_config_dir():
-    """Return this extension's writable user directory (sessions, clipboard, unsaved buffers)."""
-    return bpy.utils.extension_path_user(__package__, create=True)
+    """Folder for sessions, closed-tab history, the clipboard and unsaved tab buffers.
+
+    The custom "Data Folder" preference if set, otherwise Blender's config folder. Data from
+    the per-install folder used before 1.2.0 is copied over once. The result is cached.
+    """
+    global _CONFIG_DIR_CACHE
+    if _CONFIG_DIR_CACHE and os.path.isdir(_CONFIG_DIR_CACHE):
+        return _CONFIG_DIR_CACHE
+    default = default_data_dir()
+    legacy = _legacy_extension_dirs()
+    for d in legacy:
+        if d not in _LEGACY_DIRS:
+            _LEGACY_DIRS.append(d)
+    _migrate_into(default, legacy)
+    path = default
+    prefs = get_addon_prefs()
+    custom = bpy.path.abspath(prefs.data_folder).strip() if (prefs and prefs.data_folder) else ""
+    if custom:
+        try:
+            os.makedirs(custom, exist_ok=True)
+            _migrate_into(custom, [default] + legacy)
+            if default not in _LEGACY_DIRS:
+                _LEGACY_DIRS.append(default)
+            path = custom
+        except Exception as exc:
+            print(f"[{ADDON_NAME}] data folder '{custom}' is not usable, using the default: {exc}")
+    if prefs is not None:
+        _CONFIG_DIR_CACHE = path
+    return path
+
+
+def remap_legacy_buffer_paths(prefs):
+    """Point tabs at the copies of their unsaved buffers in the current data folder."""
+    if not prefs or not _LEGACY_DIRS:
+        return 0
+    new_dir = get_unsaved_dir()
+    current = os.path.normcase(os.path.normpath(bpy.data.filepath)) if bpy.data.filepath else ""
+    changed = 0
+    for item in prefs.open_files:
+        tp = item.temp_filepath
+        if not tp or os.path.normcase(os.path.normpath(tp)) == current:
+            continue    # the window has this exact file open: leave it, it is still recognised
+        for old in _LEGACY_DIRS:
+            old_buf = os.path.join(old, "unsaved_buffers")
+            if os.path.normcase(os.path.normpath(tp)).startswith(os.path.normcase(os.path.normpath(old_buf)) + os.sep):
+                candidate = os.path.join(new_dir, os.path.relpath(tp, old_buf))
+                if os.path.exists(candidate) and not _same_dir(candidate, tp):
+                    item.temp_filepath = candidate
+                    changed += 1
+                break
+    return changed
+
+
+def _on_data_folder_changed(self, context):
+    """Move to the new data folder: copy what is missing from the old one and re-point open tabs."""
+    global _CONFIG_DIR_CACHE
+    old = _CONFIG_DIR_CACHE
+    _CONFIG_DIR_CACHE = None
+    new = get_config_dir()
+    if old and os.path.isdir(old) and not _same_dir(old, new):
+        _copy_missing(old, new)
+        if old not in _LEGACY_DIRS:
+            _LEGACY_DIRS.append(old)
+    remap_legacy_buffer_paths(self)
 
 
 def get_unsaved_dir():
@@ -142,8 +280,11 @@ def is_temp_buffer_path(filepath):
     if not filepath:
         return False
     norm_fp = os.path.normcase(os.path.normpath(filepath))
-    norm_dir = os.path.normcase(os.path.normpath(get_unsaved_dir()))
-    return norm_fp.startswith(norm_dir)
+    for base in [get_config_dir()] + _LEGACY_DIRS:
+        norm_dir = os.path.normcase(os.path.normpath(os.path.join(base, "unsaved_buffers")))
+        if norm_fp.startswith(norm_dir + os.sep):
+            return True
+    return False
 
 
 def generate_next_untitled_name(prefs, exclude_item=None):
@@ -526,11 +667,10 @@ def draw_about_support_ui(layout):
     col.label(text=f"{ADDON_NAME} v{ADDON_VERSION}", icon='INFO')
     col.separator(factor=0.5)
     col.label(text=f"Author: {ADDON_AUTHOR}", icon='USER')
-    col.label(text=f"Contact: {ADDON_CONTACT}", icon='URL')
     col.separator(factor=0.8)
 
-    btn_row = col.row(align=True)
-    btn_row.operator("smart_tabs.copy_support_email", text="Copy Email", icon='COPYDOWN')
+    op = col.operator("wm.url_open", text="Report a Bug / Get Help", icon='URL')
+    op.url = ADDON_SUPPORT_URL
 
     col.separator(factor=0.4)
     col.operator("smart_tabs.open_tabs_config_folder", text="Open Data Folder", icon='FILE_FOLDER')
@@ -696,6 +836,15 @@ class TAB_AddonPreferences(bpy.types.AddonPreferences):
 
     open_files: CollectionProperty(type=TAB_PG_file_item)
 
+    data_folder: StringProperty(
+        name="Data Folder",
+        description="Where Smart Tabs keeps sessions, closed-tab history, the clipboard and unsaved tabs. "
+                    "Leave empty to use Blender's config folder, which survives reinstalling the add-on",
+        subtype='DIR_PATH',
+        default="",
+        update=_on_data_folder_changed,
+    )
+
     def draw(self, context):
         layout = self.layout
         col = layout.column(align=True)
@@ -717,6 +866,17 @@ class TAB_AddonPreferences(bpy.types.AddonPreferences):
         box_clip.prop(self, "include_world")
         box_clip.prop(self, "paste_at_cursor")
         box_clip.prop(self, "link_from_source")
+
+        draw_shortcut_editor(layout, context)
+
+        box_data = layout.box()
+        box_data.label(text="Data:", icon='FILE_FOLDER')
+        box_data.prop(self, "data_folder")
+        row = box_data.row()
+        row.label(text=f"In use: {get_config_dir()}")
+        row.operator("smart_tabs.open_tabs_config_folder", text="", icon='FILE_FOLDER')
+
+        gt_updates.draw_preferences(layout)  # github build only
 
         layout.separator()
         draw_about_support_ui(layout)
@@ -2130,17 +2290,6 @@ class SMART_TABS_OT_save_tab_aware(bpy.types.Operator):
 # Operators: Tab Context Menu, Support Utilities & Batch Actions
 # -------------------------------------------------------------------
 
-class SMART_TABS_OT_copy_support_email(bpy.types.Operator):
-    """Copy the Graph Team support email address to the system clipboard"""
-    bl_idname = "smart_tabs.copy_support_email"
-    bl_label = "Copy Support Email"
-
-    def execute(self, context):
-        context.window_manager.clipboard = ADDON_CONTACT
-        self.report({'INFO'}, f"Copied '{ADDON_CONTACT}' to clipboard.")
-        return {'FINISHED'}
-
-
 class SMART_TABS_OT_open_tabs_config_folder(bpy.types.Operator):
     """Open the folder where this extension stores sessions, the tab clipboard and unsaved tabs"""
     bl_idname = "smart_tabs.open_tabs_config_folder"
@@ -2867,6 +3016,11 @@ def ensure_initial_tab_exists():
     prefs = get_addon_prefs(bpy.context)
     if not prefs:
         return None
+    try:
+        if remap_legacy_buffer_paths(prefs):
+            mark_prefs_dirty(bpy.context)
+    except Exception as exc:
+        print(f"[{ADDON_NAME}] could not update tab buffer paths: {exc}")
 
     current_fp = bpy.data.filepath
     if current_fp and not is_temp_buffer_path(current_fp):
@@ -2967,13 +3121,26 @@ def on_file_loaded(_dummy):
 
 @persistent
 def on_file_saved(_dummy):
-    """Update tab title & path when a project is saved or Saved As."""
+    """Keep the tab bar in step with saves. Kept light, because Ctrl+S is pressed constantly.
+
+    A normal save of the file the active tab already shows changes nothing, so it returns at
+    once. Only Save As, saving an Untitled tab, or File > Save on a kept-changes copy updates
+    the tabs. Viewport state is stored on tab switch, not here.
+    """
+    if _INTERNAL_SAVE_DEPTH:
+        # The add-on wrote a buffer or a copy (e.g. Duplicate Tab); the tabs are unchanged.
+        return
     current_fp = bpy.data.filepath
     if not current_fp:
         return
 
     prefs = get_addon_prefs(bpy.context)
     if not prefs:
+        return
+
+    active_item, _ = get_active_tab_item(prefs)
+    if (active_item and active_item.filepath and not active_item.temp_filepath
+            and not active_item.is_virtual_dirty and active_item.filepath == current_fp):
         return
 
     if is_temp_buffer_path(current_fp):
@@ -2999,12 +3166,7 @@ def on_file_saved(_dummy):
                 call_deferred(lambda: bpy.ops.wm.save_as_mainfile('INVOKE_DEFAULT'))
         return
 
-    if _INTERNAL_SAVE_DEPTH:
-        # The add-on wrote a copy (e.g. Duplicate Tab); the open file and its tab are unchanged.
-        return
-
     norm_cur = os.path.normpath(current_fp)
-    active_item, _ = get_active_tab_item(prefs)
 
     existing_with_path = None
     for item in prefs.open_files:
@@ -3042,7 +3204,6 @@ def on_file_saved(_dummy):
         new_item.has_custom_label = False
         prefs.active_tab_uid = new_item.uid
 
-    save_current_viewport_to_tab(bpy.context)
     mark_prefs_dirty(bpy.context)
 
 
@@ -3213,6 +3374,7 @@ class VIEW3D_PT_smart_tabs_panel(bpy.types.Panel):
             layout.label(text="Enable as an Extension to access preferences.", icon='INFO')
             return
 
+        gt_updates.draw_notice(layout)  # github build only
         top_row = layout.row(align=True)
         top_row.operator("smart_tabs.new_project_tab", text="New", icon='FILE_NEW')
         dup_btn = top_row.operator("smart_tabs.duplicate_project_tab", text="Duplicate", icon='DUPLICATE')
@@ -3331,6 +3493,106 @@ class VIEW3D_PT_smart_tabs_about_panel(bpy.types.Panel):
 
 addon_keymaps = []
 
+# Friendly names for the shortcut editor, by operator id (and a property for the two-way ones)
+SHORTCUT_LABELS = {
+    "smart_tabs.cycle_tabs": lambda p: "Next Tab" if getattr(p, "delta", 1) > 0 else "Previous Tab",
+    "smart_tabs.search_tabs_popup": lambda p: "Search Tabs",
+    "smart_tabs.new_project_tab": lambda p: "New Tab",
+    "smart_tabs.duplicate_project_tab": lambda p: "Duplicate Tab",
+    "smart_tabs.rename_project_tab": lambda p: "Rename Tab",
+    "smart_tabs.add_blend_tab": lambda p: "Open in New Tab",
+    "smart_tabs.save_tab_aware": lambda p: "Save",
+    "smart_tabs.save_all_tabs": lambda p: "Save All Tabs",
+    "smart_tabs.reopen_closed_tab": lambda p: "Reopen Closed Tab",
+    "smart_tabs.copy_tab_data": lambda p: "Copy to Tab Clipboard",
+    "smart_tabs.paste_tab_data": lambda p: "Paste from Tab Clipboard",
+}
+
+
+def _kmi_props_equal(a, b):
+    """True if two keymap items run their operator with the same settings."""
+    try:
+        for prop in a.properties.bl_rna.properties:
+            pid = prop.identifier
+            if pid == "rna_type":
+                continue
+            if getattr(a.properties, pid, None) != getattr(b.properties, pid, None):
+                return False
+    except Exception:
+        return False
+    return True
+
+
+def _same_key(a, b):
+    return (a.type, a.value, a.ctrl, a.shift, a.alt, a.oskey) == (b.type, b.value, b.ctrl, b.shift, b.alt, b.oskey)
+
+
+def find_user_keymap_items(context):
+    """Pair each shortcut the add-on registers with its item in the USER keyconfig.
+
+    Only user-keyconfig edits are saved by Blender, so the editor changes those. Items with the
+    same operator and settings (Next Tab is on Ctrl+Tab and Ctrl+PgDn) are told apart by key:
+    first every unchanged item is matched to its original key, then edited items fill the rest
+    in order. Returns a list of (keymap name, user keymap, user keymap item), in add-on order.
+    """
+    kc = context.window_manager.keyconfigs.user
+    if not kc:
+        return []
+    slots = [None] * len(addon_keymaps)
+    used = set()
+    users = []
+    for km_addon, kmi_addon in addon_keymaps:
+        try:
+            users.append(kc.keymaps.get(km_addon.name))
+        except ReferenceError:
+            users.append(None)
+
+    def candidates(i):
+        km_addon, kmi_addon = addon_keymaps[i]
+        km_user = users[i]
+        if not km_user:
+            return []
+        return [k for k in km_user.keymap_items
+                if (km_user.name, k.id) not in used and k.idname == kmi_addon.idname and _kmi_props_equal(k, kmi_addon)]
+
+    for exact in (True, False):
+        for i, (km_addon, kmi_addon) in enumerate(addon_keymaps):
+            if slots[i] is not None:
+                continue
+            found = [k for k in candidates(i) if not exact or _same_key(k, kmi_addon)]
+            if found:
+                used.add((users[i].name, found[0].id))
+                slots[i] = (km_addon.name, users[i], found[0])
+    return [s for s in slots if s is not None]
+
+
+def shortcut_label(km_name, kmi):
+    fn = SHORTCUT_LABELS.get(kmi.idname)
+    label = fn(kmi.properties) if fn else kmi.name
+    if km_name != "Window":
+        label += f" ({km_name})"
+    return label
+
+
+def draw_shortcut_editor(layout, context):
+    box = layout.box()
+    box.label(text="Shortcuts:", icon='KEYINGSET')
+    pairs = find_user_keymap_items(context)
+    if not pairs:
+        box.label(text="Shortcuts show up here once Blender's keymap has loaded.", icon='INFO')
+        return
+    col = box.column(align=True)
+    for km_name, km_user, kmi in pairs:
+        row = col.row(align=True)
+        row.prop(kmi, "active", text="")
+        row.label(text=shortcut_label(km_name, kmi))
+        row.prop(kmi, "type", text="", full_event=True)
+        if kmi.is_user_modified:
+            sub = row.row(align=True)
+            sub.context_pointer_set("keymap", km_user)
+            sub.operator("preferences.keyitem_restore", text="", icon='BACK').item_id = kmi.id
+    box.label(text="Click a shortcut and press the new keys. Changes are saved with your preferences.")
+
 classes = (
     TAB_PG_file_item,
     TAB_AddonPreferences,
@@ -3347,7 +3609,6 @@ classes = (
     SMART_TABS_OT_close_blend_tab,
     SMART_TABS_OT_save_as_and_close_tab,
     SMART_TABS_OT_save_tab_aware,
-    SMART_TABS_OT_copy_support_email,
     SMART_TABS_OT_open_tabs_config_folder,
     SMART_TABS_OT_close_other_tabs,
     SMART_TABS_OT_close_tabs_to_right,
@@ -3474,9 +3735,11 @@ def register():
         bpy.app.handlers.save_post.append(on_file_saved)
 
     bpy.app.timers.register(ensure_initial_tab_exists, first_interval=0.1)
+    gt_updates.register(__package__)  # github build only
 
 
 def unregister():
+    gt_updates.unregister()  # github build only
     unregister_keymaps()
     bpy.types.OUTLINER_MT_object.remove(draw_object_context_copy_paste)
     bpy.types.VIEW3D_MT_object_context_menu.remove(draw_object_context_copy_paste)

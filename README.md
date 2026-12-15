@@ -29,7 +29,7 @@ Free and open source (GPL) · Blender 4.2+ · Windows, macOS, Linux
 
 ## Install
 
-1. Download `Smart_Tabs_v1.1.0.zip` from the [latest release](https://github.com/graph-development/Smart-Tabs/releases/latest). **Don't unzip it.**
+1. Download `Smart_Tabs_v1.2.0.zip` from the [latest release](https://github.com/graph-development/Smart-Tabs/releases/latest). **Don't unzip it.**
 2. In Blender: **Edit › Preferences › Get Extensions › ⌄ (top right) › Install from Disk…**
 3. Choose the ZIP. The tabs appear in the 3D Viewport header. Press **N › Smart Tabs** for all options.
 
@@ -37,7 +37,9 @@ The full user guide (PDF) is included in the release.
 
 ## Get updates
 
-**In Blender:** add this link once, and Blender can tell you when there's a new version of Smart Tabs.
+**Automatically:** from version 1.2.0, Smart Tabs checks for a new version once a day and shows a popup when there is one. It only checks when **Allow Online Access** is on in Blender's **Preferences › System**, and it sends nothing about you. Turn it off in the add-on's preferences.
+
+**With Blender's own updater:** add this link once, and Blender can tell you when there's a new version of Smart Tabs.
 
 ```
 https://graph-development.github.io/blender-addon-updates/index.json
@@ -45,7 +47,7 @@ https://graph-development.github.io/blender-addon-updates/index.json
 
 1. In **Edit › Preferences › Get Extensions**, open **Repositories** (top right), click **+** and choose **Add Remote Repository**.
 2. Paste the link, turn on **Check for Updates on Startup** and click **Create**.
-3. Install Smart Tabs from the list. If you installed it from a ZIP before, uninstall that version first. Save every tab first: uninstalling deletes unsaved tabs and sessions.
+3. Install Smart Tabs from the list. If you installed it from a ZIP before, uninstall that version first. Version 1.1.0 and older delete unsaved tabs and sessions when you uninstall them, so install 1.2.0 over the old version first and start Blender once.
 
 [More help](https://graph-development.github.io/blender-addon-updates/)
 
