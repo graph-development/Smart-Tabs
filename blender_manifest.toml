@@ -3,7 +3,7 @@ id = "smart_tabs"
 version = "1.2.0"
 name = "Smart Tabs"
 tagline = "Project and scene tabs, tab duplication and cross-file copy"
-maintainer = "Graph Team"
+maintainer = "Graph Dev"
 type = "add-on"
 website = "https://github.com/graph-development/Smart-Tabs"
 tags = ["Pipeline"]
@@ -12,7 +12,7 @@ license = [
   "SPDX:GPL-3.0-or-later",
 ]
 copyright = [
-  "2026 Graph Team",
+  "2026 Graph Dev",
 ]
 
 [permissions]

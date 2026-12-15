@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Update popup shared by all Graph Team add-ons.
+"""Update popup shared by all Graph Dev add-ons.
 
-Once a day, and only when Blender's online access is on, this reads the public Graph Team
+Once a day, and only when Blender's online access is on, this reads the public Graph Dev
 add-on list. If it has a newer version, a popup offers to install it. Nothing about the
-user is sent. The list and the download must come from Graph Team's own addresses, and the
+user is sent. The list and the download must come from Graph Dev's own addresses, and the
 download must match the checksum in the list.
 
 In the add-on's __init__.py:
@@ -38,7 +38,7 @@ CHECK_EVERY = 24 * 60 * 60
 START_DELAY = 8.0
 MAX_INDEX = 2 * 1024 * 1024
 MAX_ZIP = 100 * 1024 * 1024
-_LOCK = "graph_team_update_popup"  # so two Graph Team add-ons never open popups together
+_LOCK = "graph_team_update_popup"  # so two Graph Dev add-ons never open popups together
 
 _package = ""
 _id = ""
@@ -123,7 +123,7 @@ def _managed_by_blender(repo):
 # ---------------------------------------------------------------- background work (no bpy here)
 
 def _read(url, limit):
-    request = urllib.request.Request(url, headers={"User-Agent": "graph-team-addon-updates"})
+    request = urllib.request.Request(url, headers={"User-Agent": "graph-dev-addon-updates"})
     with urllib.request.urlopen(request, timeout=20) as response:
         data = response.read(limit + 1)
     if len(data) > limit:

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Graph Team
+# SPDX-FileCopyrightText: 2026 Graph Dev
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import os
@@ -23,7 +23,7 @@ from . import gt_updates  # github build only
 
 ADDON_NAME = "Smart Tabs"
 ADDON_VERSION = "1.2.0"
-ADDON_AUTHOR = "Graph Team"
+ADDON_AUTHOR = "Graph Dev"
 ADDON_SUPPORT_URL = "https://github.com/graph-development/Smart-Tabs/issues"
 
 # Global caches to prevent Blender C-RNA garbage collection glitches on dynamic EnumProperties
@@ -661,7 +661,7 @@ def remove_tab_temp_buffer(item):
 
 
 def draw_about_support_ui(layout):
-    """Render the Graph Team About & Support information block and utility buttons."""
+    """Render the Graph Dev About & Support information block and utility buttons."""
     box = layout.box()
     col = box.column(align=True)
     col.label(text=f"{ADDON_NAME} v{ADDON_VERSION}", icon='INFO')
@@ -3474,7 +3474,7 @@ class VIEW3D_PT_smart_tabs_panel(bpy.types.Panel):
 
 
 class VIEW3D_PT_smart_tabs_about_panel(bpy.types.Panel):
-    """Collapsible About & Support sub-panel displaying Graph Team metadata and support tools"""
+    """Collapsible About & Support sub-panel displaying Graph Dev metadata and support tools"""
     bl_label = "About & Support"
     bl_idname = "VIEW3D_PT_smart_tabs_about_panel"
     bl_parent_id = "VIEW3D_PT_smart_tabs_panel"
