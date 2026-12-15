@@ -3,7 +3,7 @@ Copyright (C) 2026 Graph Team
 
 Graph Team makes Smart Tabs for everyone and will always give it away for free.
 The official download is:
-https://github.com/graphteam-dev/Smart-Tabs
+https://github.com/graph-development/Smart-Tabs
 
 PAID FOR IT?
 You didn't need to. Get the official version for free at the link above.
@@ -28,4 +28,4 @@ shares or sells a version must keep it under the GPL, keep the copyright
 notices, and provide the source code. The request above is a request from the
 authors. It does not change the license.
 
-Contact: graph.support@gmail.com
+Bug reports and help: https://github.com/graph-development/Smart-Tabs/issues

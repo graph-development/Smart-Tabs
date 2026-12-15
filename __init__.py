@@ -22,7 +22,7 @@ from bpy.app.handlers import persistent
 ADDON_NAME = "Smart Tabs"
 ADDON_VERSION = "1.1.0"
 ADDON_AUTHOR = "Graph Team"
-ADDON_CONTACT = "graph.support@gmail.com"
+ADDON_CONTACT = "https://github.com/graph-development/Smart-Tabs/issues"
 
 # Global caches to prevent Blender C-RNA garbage collection glitches on dynamic EnumProperties
 _SESSION_ENUM_CACHE = []
