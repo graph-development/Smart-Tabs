@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "smart_tabs"
-version = "1.2.0"
+version = "1.3.0"
 name = "Smart Tabs"
 tagline = "Project and scene tabs, tab duplication and cross-file copy"
 maintainer = "Graph Dev"
@@ -17,7 +17,7 @@ copyright = [
 
 [permissions]
 network = "Check for new versions of this add-on"  # github build only
-files = "Store tab sessions, clipboard and unsaved tab buffers"
+files = "Store tab sessions, clipboard, unsaved tabs and node previews"
 clipboard = "Copy a tab's file path"
 
 [build]

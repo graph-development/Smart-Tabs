@@ -19,10 +19,11 @@ from bpy.props import (
 )
 from bpy.app.handlers import persistent
 
+from . import arrange, batch, cleanup, node_preview, origin, versions
 from . import gt_updates  # github build only
 
 ADDON_NAME = "Smart Tabs"
-ADDON_VERSION = "1.2.0"
+ADDON_VERSION = "1.3.0"
 ADDON_AUTHOR = "Graph Dev"
 ADDON_SUPPORT_URL = "https://github.com/graph-development/Smart-Tabs/issues"
 
@@ -35,12 +36,12 @@ _SEARCH_ENUM_CACHE = []
 _INTERNAL_SAVE_DEPTH = 0
 
 
-def internal_save_as_copy(filepath):
+def internal_save_as_copy(filepath, **options):
     """Write a copy of the current file without it counting as a user save."""
     global _INTERNAL_SAVE_DEPTH
     _INTERNAL_SAVE_DEPTH += 1
     try:
-        bpy.ops.wm.save_as_mainfile(filepath=filepath, copy=True)
+        return bpy.ops.wm.save_as_mainfile(filepath=filepath, copy=True, **options)
     finally:
         _INTERNAL_SAVE_DEPTH -= 1
 
@@ -834,6 +835,26 @@ class TAB_AddonPreferences(bpy.types.AddonPreferences):
         items=get_session_enum_items,
     )
 
+    node_preview: BoolProperty(
+        name="Node Previews",
+        description="Show a small picture above every shader node of the material. "
+                    "They are made by a hidden second Blender, so your project never changes",
+        default=False,
+        update=node_preview.on_toggle,
+    )
+
+    node_preview_size: EnumProperty(
+        name="Preview Size",
+        description="Size of the pictures above the nodes",
+        items=[
+            ('SMALL', "Small", "Small pictures"),
+            ('MEDIUM', "Medium", "Medium pictures"),
+            ('LARGE', "Large", "As wide as a normal node"),
+        ],
+        default='MEDIUM',
+        update=node_preview.on_size,
+    )
+
     open_files: CollectionProperty(type=TAB_PG_file_item)
 
     data_folder: StringProperty(
@@ -856,6 +877,12 @@ class TAB_AddonPreferences(bpy.types.AddonPreferences):
         box_switch.prop(self, "auto_save_on_switch")
         box_switch.prop(self, "keep_current_ui")
         box_switch.prop(self, "remember_viewport_state")
+
+        box_nodes = layout.box()
+        box_nodes.label(text="Shader Editor:", icon='NODE_MATERIAL')
+        row = box_nodes.row()
+        row.prop(self, "node_preview")
+        row.prop(self, "node_preview_size", text="")
 
         box_clip = layout.box()
         box_clip.label(text="Cross-Tab Asset & Material Transfer:", icon='MATERIAL')
@@ -3375,102 +3402,104 @@ class VIEW3D_PT_smart_tabs_panel(bpy.types.Panel):
             return
 
         gt_updates.draw_notice(layout)  # github build only
-        top_row = layout.row(align=True)
-        top_row.operator("smart_tabs.new_project_tab", text="New", icon='FILE_NEW')
-        dup_btn = top_row.operator("smart_tabs.duplicate_project_tab", text="Duplicate", icon='DUPLICATE')
-        dup_btn.index = -1
-        ren_btn = top_row.operator("smart_tabs.rename_project_tab", text="Rename", icon='OUTLINER_DATA_FONT')
-        ren_btn.index = -1
-        top_row.operator("smart_tabs.add_blend_tab", text="Open", icon='FILE_FOLDER')
-        top_row.operator("smart_tabs.search_tabs_popup", text="", icon='VIEWZOOM')
+        row = layout.row(align=True)
+        row.scale_y = 1.2
+        row.operator("smart_tabs.new_project_tab", text="New", icon='FILE_NEW')
+        row.operator("smart_tabs.add_blend_tab", text="Open", icon='FILE_FOLDER')
+        row.operator("smart_tabs.search_tabs_popup", text="", icon='VIEWZOOM')
 
-        disp_box = layout.box()
-        disp_box.prop(prefs, "tab_mode", expand=True)
+        if prefs.tab_mode == 'SCENES':
+            col = layout.column(align=True)
+            for scene in bpy.data.scenes:
+                col.operator("smart_tabs.switch_scene_tab", text=scene.name, icon='SCENE_DATA',
+                             depress=scene == context.scene).scene_name = scene.name
+        else:
+            self.draw_tabs(layout, prefs)
 
-        if prefs.tab_mode == 'FILES':
-            list_box = layout.box()
-            list_box.label(text="Open Tabs:", icon='FILE_BLEND')
+        row = layout.row(align=True)
+        row.operator("smart_tabs.copy_tab_data", text="Copy", icon='COPYDOWN')
+        row.operator("smart_tabs.paste_tab_data", text="Paste", icon='PASTEDOWN')
 
-            if not prefs.open_files:
-                list_box.label(text="No tabs open.")
-            else:
-                active_item, _ = get_active_tab_item(prefs)
-                for idx, item in enumerate(prefs.open_files):
-                    is_active = bool(active_item and item.uid == active_item.uid)
-                    star = "*" if is_tab_item_dirty(item, is_active) else ""
-                    row = list_box.row(align=True)
+    def draw_tabs(self, layout, prefs):
+        """One row per tab. Rename, duplicate, pin and the rest are in its arrow menu."""
+        active_item, _ = get_active_tab_item(prefs)
+        col = layout.column(align=True)
+        for idx, item in enumerate(prefs.open_files):
+            is_active = bool(active_item and item.uid == active_item.uid)
+            star = "*" if is_tab_item_dirty(item, is_active) else ""
+            row = col.row(align=True)
+            switch_op = row.operator(
+                "smart_tabs.switch_blend_tab",
+                text=f"{item.display_name}{star}",
+                icon='PINNED' if item.is_pinned else 'FILE_BLEND' if item.filepath else 'FILE_NEW',
+                depress=is_active,
+            )
+            switch_op.tab_uid = item.uid
+            switch_op.filepath = item.filepath
+            row.operator("smart_tabs.tab_context_menu", text="", icon='DOWNARROW_HLT').index = idx
+            row.operator("smart_tabs.close_blend_tab", text="", icon='X').index = idx
 
-                    pin_op = row.operator(
-                        "smart_tabs.toggle_pin_blend_tab",
-                        text="",
-                        icon='PINNED' if item.is_pinned else 'UNPINNED',
-                        depress=item.is_pinned,
-                    )
-                    pin_op.index = idx
+        row = layout.row(align=True)
+        row.operator("smart_tabs.save_all_tabs", text="Save All", icon='FILE_TICK')
+        reopen = row.row(align=True)
+        reopen.enabled = bool(load_closed_tabs())
+        reopen.operator("smart_tabs.reopen_closed_tab", text="Reopen", icon='LOOP_BACK')
 
-                    switch_op = row.operator(
-                        "smart_tabs.switch_blend_tab",
-                        text=f"{item.display_name}{star}",
-                        depress=is_active,
-                    )
-                    switch_op.tab_uid = item.uid
-                    switch_op.filepath = item.filepath
 
-                    ren_row_op = row.operator("smart_tabs.rename_project_tab", text="", icon='OUTLINER_DATA_FONT')
-                    ren_row_op.index = idx
+class _SmartTabsSubPanel:
+    bl_parent_id = "VIEW3D_PT_smart_tabs_panel"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Smart Tabs"
+    bl_options = {'DEFAULT_CLOSED'}
 
-                    dup_row_op = row.operator("smart_tabs.duplicate_project_tab", text="", icon='DUPLICATE')
-                    dup_row_op.index = idx
+    @classmethod
+    def poll(cls, context):
+        return get_addon_prefs(context) is not None
 
-                    ctx_row_op = row.operator("smart_tabs.tab_context_menu", text="", icon='DOWNARROW_HLT')
-                    ctx_row_op.index = idx
 
-                    close_op = row.operator("smart_tabs.close_blend_tab", text="", icon='X')
-                    close_op.index = idx
+class VIEW3D_PT_smart_tabs_sessions(_SmartTabsSubPanel, bpy.types.Panel):
+    """Save the open tabs as a group and open them again later"""
+    bl_label = "Sessions"
+    bl_idname = "VIEW3D_PT_smart_tabs_sessions"
 
-                maint_row = list_box.row(align=True)
-                maint_row.operator("smart_tabs.close_other_tabs", text="Close Others", icon='PANEL_CLOSE').index = -1
-                maint_row.operator("smart_tabs.close_unpinned_tabs", text="Close Unpinned", icon='BRUSH_DATA')
-                maint_row.operator("smart_tabs.clean_missing_tabs", text="Clean Missing", icon='TRASH')
-                save_row = list_box.row(align=True)
-                save_row.operator("smart_tabs.save_all_tabs", text="Save All", icon='FILE_TICK')
-                reopen = save_row.row(align=True)
-                reopen.enabled = bool(load_closed_tabs())
-                reopen.operator("smart_tabs.reopen_closed_tab", text="Reopen Closed", icon='LOOP_BACK')
+    def draw(self, context):
+        layout = self.layout
+        prefs = get_addon_prefs(context)
+        row = layout.row(align=True)
+        row.prop(prefs, "session_name_input", text="")
+        row.operator("smart_tabs.save_tab_session", text="Save", icon='FILE_TICK')
+        row = layout.row(align=True)
+        row.prop(prefs, "selected_session", text="")
+        row.operator("smart_tabs.load_tab_session", text="Load", icon='IMPORT')
+        row.operator("smart_tabs.delete_tab_session", text="", icon='TRASH')
 
-        clip_box = layout.box()
-        clip_box.label(text="Asset & Material Transfer:", icon='MATERIAL')
-        btn_row = clip_box.row(align=True)
-        btn_row.scale_y = 1.15
-        btn_row.operator("smart_tabs.copy_tab_data", text="Copy", icon='COPYDOWN')
-        btn_row.operator("smart_tabs.paste_tab_data", text="Paste", icon='PASTEDOWN')
 
-        col_clip = clip_box.column(align=True)
-        col_clip.prop(prefs, "override_standard_copy_paste")
-        col_clip.prop(prefs, "reuse_existing_materials")
-        col_clip.prop(prefs, "include_modifier_targets")
-        col_clip.prop(prefs, "include_all_materials")
-        col_clip.prop(prefs, "include_world")
-        col_clip.prop(prefs, "paste_at_cursor")
-        col_clip.prop(prefs, "link_from_source")
+class VIEW3D_PT_smart_tabs_settings(_SmartTabsSubPanel, bpy.types.Panel):
+    """How tabs switch and what Copy takes along"""
+    bl_label = "Settings"
+    bl_idname = "VIEW3D_PT_smart_tabs_settings"
 
-        opt_box = layout.box()
-        opt_box.label(text="Workspace & Viewport Memory:", icon='VIEW3D')
-        col_opt = opt_box.column(align=True)
-        col_opt.prop(prefs, "auto_save_on_switch")
-        col_opt.prop(prefs, "keep_current_ui")
-        col_opt.prop(prefs, "remember_viewport_state")
-
-        sess_box = layout.box()
-        sess_box.label(text="Project Tab Sessions:", icon='BOOKMARKS')
-        save_row = sess_box.row(align=True)
-        save_row.prop(prefs, "session_name_input", text="")
-        save_row.operator("smart_tabs.save_tab_session", text="Save", icon='FILE_TICK')
-
-        load_row = sess_box.row(align=True)
-        load_row.prop(prefs, "selected_session", text="")
-        load_row.operator("smart_tabs.load_tab_session", text="Load", icon='IMPORT')
-        load_row.operator("smart_tabs.delete_tab_session", text="", icon='TRASH')
+    def draw(self, context):
+        layout = self.layout
+        prefs = get_addon_prefs(context)
+        col = layout.column(align=True)
+        col.label(text="Tabs Show")
+        col.row(align=True).prop(prefs, "tab_mode", expand=True)
+        col = layout.column(align=True)
+        col.label(text="Switching Tabs")
+        col.prop(prefs, "auto_save_on_switch", text="Auto-Save on Switch")
+        col.prop(prefs, "keep_current_ui", text="Keep My Workspace")
+        col.prop(prefs, "remember_viewport_state", text="Remember View per Tab")
+        col = layout.column(align=True)
+        col.label(text="Copy & Paste")
+        col.prop(prefs, "override_standard_copy_paste", text="Use Ctrl+C / Ctrl+V")
+        col.prop(prefs, "reuse_existing_materials", text="Reuse Same Materials")
+        col.prop(prefs, "include_modifier_targets", text="Include Helper Objects")
+        col.prop(prefs, "include_all_materials", text="Include All Materials")
+        col.prop(prefs, "include_world", text="Include World")
+        col.prop(prefs, "paste_at_cursor", text="Paste at 3D Cursor")
+        col.prop(prefs, "link_from_source", text="Link Instead of Append")
 
 
 class VIEW3D_PT_smart_tabs_about_panel(bpy.types.Panel):
@@ -3630,6 +3659,13 @@ classes = (
     SMART_TABS_OT_switch_scene_tab,
     VIEW3D_MT_smart_tabs_menu,
     VIEW3D_PT_smart_tabs_panel,
+    *arrange.classes,
+    *origin.classes,
+    *cleanup.classes,
+    *versions.classes,
+    *batch.classes,
+    VIEW3D_PT_smart_tabs_sessions,
+    VIEW3D_PT_smart_tabs_settings,
     VIEW3D_PT_smart_tabs_about_panel,
 )
 
@@ -3721,6 +3757,9 @@ def register():
     for cls in classes:
         bpy.utils.register_class(cls)
 
+    batch.register_properties()
+    bpy.types.NODE_MT_node.append(arrange.draw_arrange_nodes)
+    node_preview.register()
     bpy.types.VIEW3D_HT_header.append(draw_view3d_smart_tabs)
     bpy.types.TOPBAR_MT_window.append(draw_window_menu_tabs)
     if hasattr(bpy.types, "UI_MT_button_context_menu"):
@@ -3754,5 +3793,8 @@ def unregister():
     bpy.types.TOPBAR_MT_window.remove(draw_window_menu_tabs)
     bpy.types.VIEW3D_HT_header.remove(draw_view3d_smart_tabs)
 
+    node_preview.unregister()
+    bpy.types.NODE_MT_node.remove(arrange.draw_arrange_nodes)
+    batch.unregister_properties()
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)

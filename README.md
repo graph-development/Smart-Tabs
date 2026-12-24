@@ -2,7 +2,7 @@
 
 # Smart Tabs
 
-**Browser-style project tabs for Blender.** Work on several .blend projects in one window and switch with a click.
+**Browser-style project tabs for Blender.** Work on several .blend projects in one window, switch with a click, and see what every shader node does.
 
 ### ⬇️ [Download the latest version](https://github.com/graph-development/Smart-Tabs/releases/latest)
 
@@ -22,18 +22,31 @@ Free and open source (GPL) · Blender 4.2+ · Windows, macOS, Linux
 - Ctrl+C / Ctrl+V objects between .blend files, with materials, textures and node groups
 - Right-click any object to copy just its **modifiers**, **materials** or **camera/light settings**
 
+**See what every node does**
+- **Previews:** a small picture above every node of a material, in three sizes. Turn it on in the Shader Editor's header
+- **Auto-Arrange Nodes:** lines up a messy node tree in one click
+
+**Small tools that save time**
+- **Multi-edit:** change one setting on every selected object at once
+- **Solo:** hide everything except your selection, then bring it all back
+- **Save Version:** numbered copies next to your project, opened from a menu
+- **Clean Duplicates:** merge identical .001 materials and images
+- **Origin to:** move the origin to the center or to any side of the object, with one click
+
 **Stay organized**
 - Pin, rename, duplicate and search tabs
 - Save groups of projects as sessions
 - Scene tabs for files with many scenes
 
+## Learn how to use it
+
+**[Open the Smart Tabs user guide](docs/Smart%20Tabs%20User%20Guide.pdf)**: every button explained step by step, with pictures.
+
 ## Install
 
-1. Download `Smart_Tabs_v1.2.0.zip` from the [latest release](https://github.com/graph-development/Smart-Tabs/releases/latest). **Don't unzip it.**
+1. Download `Smart_Tabs_v1.3.0.zip` from the [latest release](https://github.com/graph-development/Smart-Tabs/releases/latest). **Don't unzip it.**
 2. In Blender: **Edit › Preferences › Get Extensions › ⌄ (top right) › Install from Disk…**
 3. Choose the ZIP. The tabs appear in the 3D Viewport header. Press **N › Smart Tabs** for all options.
-
-The full user guide (PDF) is included in the release.
 
 ## Get updates
 
