@@ -9,16 +9,11 @@ import uuid
 import bpy
 
 
-def project_path(context):
-    from . import get_active_tab_item, get_addon_prefs, is_loaded_from_buffer, is_temp_buffer_path
+def project_path(_context):
+    from . import is_temp_buffer_path
 
     current = bpy.data.filepath
-    if not current or not is_temp_buffer_path(current):
-        return current
-    item, _ = get_active_tab_item(get_addon_prefs(context))
-    if item and is_loaded_from_buffer(item) and not is_temp_buffer_path(item.filepath):
-        return item.filepath
-    return ""
+    return "" if is_temp_buffer_path(current) else current
 
 
 def version_files(path):
@@ -65,9 +60,10 @@ class SMART_TABS_OT_save_version(bpy.types.Operator):
         return True
 
     def execute(self, context):
-        from . import internal_save_as_copy
+        from . import internal_save_as_copy, stay_marked_as_changed
 
         path = project_path(context)
+        was_dirty = bpy.data.is_dirty
         try:
             base, versions = version_files(path)
             number = versions[0][0] + 1 if versions else 1
@@ -90,6 +86,8 @@ class SMART_TABS_OT_save_version(bpy.types.Operator):
         except (OSError, RuntimeError, ValueError) as exc:
             self.report({'ERROR'}, f"Could not save a version: {exc}")
             return {'CANCELLED'}
+        if was_dirty:
+            stay_marked_as_changed()
         self.report({'INFO'}, f"Saved {os.path.basename(destination)}")
         return {'FINISHED'}
 

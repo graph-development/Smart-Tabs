@@ -7,7 +7,7 @@ import uuid
 import shutil
 import subprocess
 import bpy
-from mathutils import Vector, Quaternion
+from mathutils import Matrix, Vector, Quaternion
 from bpy.props import (
     StringProperty,
     BoolProperty,
@@ -19,11 +19,11 @@ from bpy.props import (
 )
 from bpy.app.handlers import persistent
 
-from . import arrange, batch, cleanup, node_preview, origin, versions
+from . import arrange, batch, cleanup, kept, node_preview, origin, versions
 from . import gt_updates  # github build only
 
 ADDON_NAME = "Smart Tabs"
-ADDON_VERSION = "1.3.0"
+ADDON_VERSION = "1.3.1"
 ADDON_AUTHOR = "Graph Dev"
 ADDON_SUPPORT_URL = "https://github.com/graph-development/Smart-Tabs/issues"
 
@@ -31,19 +31,55 @@ ADDON_SUPPORT_URL = "https://github.com/graph-development/Smart-Tabs/issues"
 _SESSION_ENUM_CACHE = []
 _SEARCH_ENUM_CACHE = []
 
-# True while the add-on itself writes a temp buffer, so save_post can tell those
-# internal writes apart from a user's File > Save landing on a temp buffer.
+# True while the add-on itself writes a kept copy, so save_post can tell those internal
+# writes apart from a user's save.
 _INTERNAL_SAVE_DEPTH = 0
+# The tab the add-on is opening right now. None while the user opens files.
+_OPENING_UID = None
+# The Load UI choice of the last file opened by the add-on, None after a file opened by the user.
+_LAST_LOAD_UI = None
+# The window holds unsaved work although Blender does not mark the file as changed: after
+# recovering a file, and in Blender 4.2 after saving a copy.
+_UNSAVED_WINDOW = False
+_DIRTY_BEFORE_SAVE = False
+# False until the tabs were matched with the file Blender started with.
+_STARTED = False
+_LOADED_AT_START = False
+# Images that were packed for the last kept copy, in case the switch does not happen.
+_PACKED_IMAGES = []
 
 
 def internal_save_as_copy(filepath, **options):
     """Write a copy of the current file without it counting as a user save."""
-    global _INTERNAL_SAVE_DEPTH
+    global _INTERNAL_SAVE_DEPTH, _UNSAVED_WINDOW
+    was_dirty = bpy.data.is_dirty
     _INTERNAL_SAVE_DEPTH += 1
     try:
         return bpy.ops.wm.save_as_mainfile(filepath=filepath, copy=True, **options)
     finally:
         _INTERNAL_SAVE_DEPTH -= 1
+        if was_dirty:
+            _UNSAVED_WINDOW = True      # Blender 4.2 soon forgets the changes, see below
+
+
+def stay_marked_as_changed():
+    """After a copy was saved: Blender 4.2 takes it for the project and forgets unsaved changes.
+
+    It does so a moment later, so its own mark (for the question when quitting) is set again then.
+    """
+    global _UNSAVED_WINDOW
+    _UNSAVED_WINDOW = True
+
+    def _mark():
+        if _UNSAVED_WINDOW and not bpy.data.is_dirty:
+            bpy.ops.ed.undo_push(message="Save Copy")
+    if not bpy.app.background:
+        call_deferred(_mark, delay=0.1)
+
+
+def window_has_changes():
+    """True if the window holds work that is not in the file it shows."""
+    return bool(bpy.data.is_dirty or _UNSAVED_WINDOW or kept.painted_images())
 
 
 def get_any_window():
@@ -71,6 +107,28 @@ def call_deferred(func, delay=0.01):
             print(f"[{ADDON_NAME}] deferred call failed: {exc}")
         return None
     bpy.app.timers.register(_run, first_interval=delay)
+
+
+def notify(message, icon='INFO'):
+    """Show a message once the current file load has finished.
+
+    Errors open a small popup. Other messages go to the status bar for a few seconds, because a
+    popup under the mouse would swallow the next key press.
+    """
+    def _show():
+        if icon == 'ERROR':
+            bpy.context.window_manager.popup_menu(
+                lambda menu, _context: menu.layout.label(text=message), title=ADDON_NAME, icon=icon)
+            return
+        for window in bpy.context.window_manager.windows:
+            window.workspace.status_text_set(f"{ADDON_NAME}: {message}")
+        call_deferred(_clear, delay=8.0)
+
+    def _clear():
+        for window in bpy.context.window_manager.windows:
+            window.workspace.status_text_set(None)
+    if not bpy.app.background:
+        call_deferred(_show, delay=0.2)
 
 
 def close_tab_by_uid_deferred(uid):
@@ -145,10 +203,11 @@ def _legacy_extension_dirs():
     return dirs
 
 
-def _copy_missing(src, dst):
+def _copy_missing(src, dst, skip=()):
     """Copy every file from src into dst, never overwriting a file that already exists."""
     copied = 0
-    for root, _dirs, files in os.walk(src):
+    for root, dirs, files in os.walk(src):
+        dirs[:] = [d for d in dirs if d not in skip and d != "open"]
         out = os.path.normpath(os.path.join(dst, os.path.relpath(root, src)))
         for name in files:
             if name.startswith("._") or name == MIGRATION_MARKER:
@@ -169,7 +228,7 @@ def _same_dir(a, b):
     return os.path.normcase(os.path.normpath(os.path.abspath(a))) == os.path.normcase(os.path.normpath(os.path.abspath(b)))
 
 
-def _migrate_into(target, sources):
+def _migrate_into(target, sources, skip=()):
     """One-time copy of older data into target; a marker file stops it from running again."""
     marker = os.path.join(target, MIGRATION_MARKER)
     if os.path.exists(marker):
@@ -177,7 +236,7 @@ def _migrate_into(target, sources):
     total = 0
     for src in sources:
         if src and os.path.isdir(src) and not _same_dir(src, target):
-            total += _copy_missing(src, target)
+            total += _copy_missing(src, target, skip)
     try:
         with open(marker, "w", encoding="utf-8") as f:
             json.dump({"version": ADDON_VERSION, "copied_files": total, "from": [d for d in sources if d]}, f, indent=2)
@@ -211,7 +270,7 @@ def get_config_dir():
     if custom:
         try:
             os.makedirs(custom, exist_ok=True)
-            _migrate_into(custom, [default] + legacy)
+            _migrate_into(custom, [default] + legacy, skip=("unsaved_buffers",))
             if default not in _LEGACY_DIRS:
                 _LEGACY_DIRS.append(default)
             path = custom
@@ -222,25 +281,36 @@ def get_config_dir():
     return path
 
 
-def remap_legacy_buffer_paths(prefs):
-    """Point tabs at the copies of their unsaved buffers in the current data folder."""
-    if not prefs or not _LEGACY_DIRS:
+def remap_legacy_buffer_paths(prefs, move=False):
+    """Point tabs at their kept copies in the current data folder.
+
+    The paths change when the settings are copied to a new Blender version, or with the Data
+    Folder. A copy that is still only in the old place is brought along.
+    """
+    if not prefs:
         return 0
     new_dir = get_unsaved_dir()
-    current = os.path.normcase(os.path.normpath(bpy.data.filepath)) if bpy.data.filepath else ""
     changed = 0
     for item in prefs.open_files:
         tp = item.temp_filepath
-        if not tp or os.path.normcase(os.path.normpath(tp)) == current:
-            continue    # the window has this exact file open: leave it, it is still recognised
-        for old in _LEGACY_DIRS:
-            old_buf = os.path.join(old, "unsaved_buffers")
-            if os.path.normcase(os.path.normpath(tp)).startswith(os.path.normcase(os.path.normpath(old_buf)) + os.sep):
-                candidate = os.path.join(new_dir, os.path.relpath(tp, old_buf))
-                if os.path.exists(candidate) and not _same_dir(candidate, tp):
-                    item.temp_filepath = candidate
-                    changed += 1
-                break
+        if not tp or _same_dir(os.path.dirname(tp), new_dir) or not is_temp_buffer_path(tp):
+            continue
+        candidate = os.path.join(new_dir, os.path.basename(tp))
+        try:
+            if os.path.exists(tp):
+                if not os.path.exists(candidate) or os.path.getmtime(tp) > os.path.getmtime(candidate):
+                    part = candidate + ".part"
+                    shutil.copy2(tp, part)
+                    os.replace(part, candidate)
+                if move:
+                    kept.delete(tp)
+            elif not os.path.exists(candidate):
+                continue
+        except OSError as exc:
+            print(f"[{ADDON_NAME}] could not bring along the kept copy of '{item.display_name}': {exc}")
+            continue
+        item.temp_filepath = candidate
+        changed += 1
     return changed
 
 
@@ -251,10 +321,10 @@ def _on_data_folder_changed(self, context):
     _CONFIG_DIR_CACHE = None
     new = get_config_dir()
     if old and os.path.isdir(old) and not _same_dir(old, new):
-        _copy_missing(old, new)
+        _copy_missing(old, new, skip=("unsaved_buffers",))
         if old not in _LEGACY_DIRS:
             _LEGACY_DIRS.append(old)
-    remap_legacy_buffer_paths(self)
+    remap_legacy_buffer_paths(self, move=True)
 
 
 def get_unsaved_dir():
@@ -281,6 +351,9 @@ def is_temp_buffer_path(filepath):
     if not filepath:
         return False
     norm_fp = os.path.normcase(os.path.normpath(filepath))
+    # Also the folder of another Blender version, after its settings were copied to this one.
+    if os.path.normcase(os.path.normpath(f"/{DATA_SUBPATH}/unsaved_buffers")) + os.sep in norm_fp:
+        return True
     for base in [get_config_dir()] + _LEGACY_DIRS:
         norm_dir = os.path.normcase(os.path.normpath(os.path.join(base, "unsaved_buffers")))
         if norm_fp.startswith(norm_dir + os.sep):
@@ -325,7 +398,8 @@ def get_active_tab_item(prefs):
             if item.uid == prefs.active_tab_uid:
                 return item, idx
 
-    # 2. Read-only fallback: match by normalized disk filepath without mutating RNA state
+    # 2. Read-only fallback: match by disk filepath. Never guess another tab: saving would then
+    # write this window's content into the wrong project.
     current_fp = bpy.data.filepath
     if current_fp and not is_temp_buffer_path(current_fp):
         norm_cur = os.path.normpath(current_fp)
@@ -333,7 +407,7 @@ def get_active_tab_item(prefs):
             if item.filepath and os.path.normpath(item.filepath) == norm_cur:
                 return item, idx
 
-    return prefs.open_files[0], 0
+    return None, -1
 
 
 def find_tab_index_by_uid(prefs, uid):
@@ -346,10 +420,15 @@ def find_tab_index_by_uid(prefs, uid):
     return -1
 
 
+def has_unsaved_work(item, is_active):
+    """Like is_tab_item_dirty, and also finds unsaved paint. Too slow for drawing the tab bar."""
+    return bool(item.is_virtual_dirty or (is_active and window_has_changes()))
+
+
 def is_tab_item_dirty(item, is_active):
     """Return True if the tab has unsaved modifications (displays trailing '*')."""
     if is_active:
-        return bool(bpy.data.is_dirty or item.is_virtual_dirty)
+        return bool(bpy.data.is_dirty or _UNSAVED_WINDOW or item.is_virtual_dirty)
     return bool(item.is_virtual_dirty)
 
 
@@ -453,38 +532,37 @@ def get_safe_target_collection(context):
     return context.scene.collection
 
 
-def cache_active_untitled_tab(prefs):
-    """If the active tab is an unsaved or duplicated project, snapshot it to a temp .blend file."""
-    active_item, _ = get_active_tab_item(prefs)
-    if not active_item or active_item.filepath:
-        return
-
-    if not active_item.uid:
-        active_item.uid = uuid.uuid4().hex[:8]
-
-    temp_path = os.path.join(get_unsaved_dir(), f"{active_item.uid}.blend")
-    try:
-        if bpy.data.is_dirty:
-            active_item.is_virtual_dirty = True
-        internal_save_as_copy(temp_path)
-        active_item.temp_filepath = temp_path
-    except Exception as exc:
-        print(f"[{ADDON_NAME}] could not cache unsaved tab '{active_item.display_name}': {exc}")
+def is_same_path(a, b):
+    return bool(a and b) and os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
-def get_tab_buffer_path(item):
-    if not item.uid:
-        item.uid = uuid.uuid4().hex[:8]
-    return os.path.join(get_unsaved_dir(), f"{item.uid}.blend")
+def has_kept_copy(item):
+    return bool(item.temp_filepath and os.path.exists(item.temp_filepath))
 
 
-def is_loaded_from_buffer(item):
-    """True if the window currently shows this tab's temp buffer rather than its real file."""
-    cur = bpy.data.filepath
-    return bool(
-        cur and item.temp_filepath and is_temp_buffer_path(cur)
-        and os.path.normcase(os.path.normpath(cur)) == os.path.normcase(os.path.normpath(item.temp_filepath))
-    )
+def is_kept_folder_missing(item):
+    """True if the drive or folder with this tab's kept copy can't be found right now."""
+    return bool(item.temp_filepath and not os.path.isdir(os.path.dirname(item.temp_filepath)))
+
+
+def add_tab(prefs, filepath="", display_name="", after=None):
+    """Add a tab and return its uid. Adding can move the other tabs, so never keep items across it."""
+    item = prefs.open_files.add()
+    item.uid = uid = uuid.uuid4().hex[:8]
+    item.filepath = filepath
+    item.has_custom_label = False
+    item.display_name = display_name or (
+        os.path.basename(filepath) if filepath else generate_next_untitled_name(prefs, exclude_item=item))
+    if after is not None:
+        last = len(prefs.open_files) - 1
+        prefs.open_files.move(last, min(after + 1, last))
+    mark_prefs_dirty()
+    return uid
+
+
+def tab_by_uid(prefs, uid):
+    idx = find_tab_index_by_uid(prefs, uid)
+    return prefs.open_files[idx] if idx != -1 else None
 
 
 def save_active_tab_to_disk(prefs):
@@ -492,66 +570,96 @@ def save_active_tab_to_disk(prefs):
     item, _ = get_active_tab_item(prefs)
     if not item or not item.filepath:
         return False
-    if is_loaded_from_buffer(item):
+    if not bpy.data.filepath or is_temp_buffer_path(bpy.data.filepath):
         bpy.ops.wm.save_as_mainfile(filepath=item.filepath, relative_remap=True)
     else:
         bpy.ops.wm.save_mainfile()
     return True
 
 
+def remove_tab_temp_buffer(item):
+    """Delete a tab's kept copy, unless another running Blender uses it."""
+    path = item.temp_filepath if item else ""
+    if path and is_temp_buffer_path(path) and not kept.used_elsewhere(kept.describe(path)):
+        kept.delete(path)
+
+
+def clear_kept_copy(item):
+    """The tab's changes are saved or discarded: drop the kept copy and the unsaved mark."""
+    remove_tab_temp_buffer(item)
+    item.temp_filepath = ""
+    item.is_virtual_dirty = False
+
+
+def keep_window_in_tab(item, project):
+    """Write the window's content as this tab's kept copy. Raises an error if that fails."""
+    global _PACKED_IMAGES
+    path, _PACKED_IMAGES = kept.write(internal_save_as_copy, get_unsaved_dir(), item.uid, project, item.display_name)
+    if item.temp_filepath:
+        remove_tab_temp_buffer(item)
+    item.temp_filepath = path
+
+
 def stash_active_tab(prefs):
     """Protect the active tab's edits before another file is loaded into the window.
 
-    Untitled tabs and saved projects with edits are written to a hidden buffer and keep
-    their unsaved mark; the real .blend file is not touched. With auto_save_on_switch,
-    saved projects are saved to their real file instead.
+    Untitled tabs and saved projects with edits are written to a hidden kept copy and keep
+    their unsaved mark; the real .blend file is not touched. With auto_save_on_switch, saved
+    projects are saved to their real file instead. Raises an error if the work can't be kept,
+    so the caller must stop.
     """
+    changed = window_has_changes()
     item, _ = get_active_tab_item(prefs)
     if not item:
-        return
-    if not item.filepath:
-        cache_active_untitled_tab(prefs)
-        return
+        if not changed:
+            return
+        path = bpy.data.filepath
+        prefs.active_tab_uid = add_tab(prefs, "" if is_temp_buffer_path(path) else path)
+        item, _ = get_active_tab_item(prefs)
 
-    from_buffer = is_loaded_from_buffer(item)
-    if not (bpy.data.is_dirty or from_buffer):
+    if item.filepath:
+        if not changed and not item.is_virtual_dirty:
+            return
+        if prefs.auto_save_on_switch:
+            kept.save_painted_images()
+            save_active_tab_to_disk(prefs)
+            return
+    if not changed and has_kept_copy(item):
         return
-    if prefs.auto_save_on_switch:
-        save_active_tab_to_disk(prefs)
-        return
-    if from_buffer and not bpy.data.is_dirty and os.path.exists(item.temp_filepath):
-        return
-    buf = get_tab_buffer_path(item)
-    try:
-        internal_save_as_copy(buf)
-        item.temp_filepath = buf
+    if not item.uid:
+        item.uid = prefs.active_tab_uid = uuid.uuid4().hex[:8]
+    keep_window_in_tab(item, item.filepath)
+    if changed or item.filepath:
         item.is_virtual_dirty = True
-    except Exception as exc:
-        print(f"[{ADDON_NAME}] could not keep unsaved changes of '{item.display_name}': {exc}")
-        raise
+    mark_prefs_dirty()
+
+
+def is_rendering(operator):
+    """Opening another project would stop a running render or bake: say so and stay here."""
+    if not any(bpy.app.is_job_running(job) for job in ('RENDER', 'OBJECT_BAKE')):
+        return False
+    operator.report({'WARNING'}, "Blender is rendering. Open another tab when it has finished, or stop the render first.")
+    return True
+
+
+def switch_failed():
+    """The window still shows the old tab: undo what was done to it for the switch."""
+    global _PACKED_IMAGES
+    kept.unpack_painted_images(_PACKED_IMAGES)
+    _PACKED_IMAGES = []
 
 
 def has_buffered_changes(item):
-    return bool(item.filepath and item.is_virtual_dirty and item.temp_filepath and os.path.exists(item.temp_filepath))
+    return bool(item.filepath and item.is_virtual_dirty and has_kept_copy(item))
 
 
 def write_tab_buffer_to_file(item):
     """Save a background tab's kept changes into its .blend file without opening it.
 
-    The previous version of the file is kept as .blend1, like Blender's own save.
-    Returns False if relative paths could not be remapped.
+    The kept copy is deleted only after the project was written. Raises an error otherwise.
     """
-    target = item.filepath
-    if os.path.exists(target):
-        try:
-            shutil.copy2(target, target + "1")
-        except Exception:
-            pass
-    remapped = copy_blend_with_remap(item.temp_filepath, target)
-    remove_tab_temp_buffer(item)
-    item.temp_filepath = ""
-    item.is_virtual_dirty = False
-    return remapped
+    kept.publish(item.temp_filepath, item.filepath, copy_blend_with_remap)
+    clear_kept_copy(item)
 
 
 MAX_CLOSED_TABS = 10
@@ -598,35 +706,210 @@ def remember_closed_tab(item):
 
 
 def open_tab_item_in_window(prefs, target_item):
-    """Load a TAB_PG_file_item (either saved .blend or cached Untitled buffer) into the window."""
-    prefs.active_tab_uid = target_item.uid
+    """Load a tab (its kept copy, its .blend file or an empty Untitled project) into the window.
+
+    The tab becomes the active one only after its file has loaded. If that fails, an error is
+    raised and the window and the active tab stay as they were.
+    """
+    global _OPENING_UID
+    uid, filepath, copy = target_item.uid, target_item.filepath, target_item.temp_filepath
     load_ui = not prefs.keep_current_ui
 
-    if has_buffered_changes(target_item):
-        bpy.ops.wm.open_mainfile(filepath=target_item.temp_filepath, load_ui=load_ui)
-    elif target_item.filepath and os.path.exists(target_item.filepath):
-        bpy.ops.wm.open_mainfile(filepath=target_item.filepath, load_ui=load_ui)
-    elif target_item.temp_filepath and os.path.exists(target_item.temp_filepath):
-        bpy.ops.wm.open_mainfile(filepath=target_item.temp_filepath, load_ui=load_ui)
+    if not (has_buffered_changes(target_item) if filepath else has_kept_copy(target_item)):
+        if copy and (target_item.is_virtual_dirty or not filepath):
+            if is_kept_folder_missing(target_item):
+                raise RuntimeError(f"its unsaved changes are in a folder that can't be found: {os.path.dirname(copy)}")
+            if not filepath:
+                raise RuntimeError("its unsaved work can't be found. It was closed or saved in another Blender")
+            notify(f"The unsaved changes of '{target_item.display_name}' are gone. This is the saved file.", 'ERROR')
+        copy = ""
+    if copy and not kept.is_complete(copy):
+        raise RuntimeError(f"its kept copy is damaged: {copy}")
+    if not copy and filepath and not os.path.exists(filepath):
+        raise RuntimeError(f"file not found: {filepath}")
+
+    _OPENING_UID = uid
+    try:
+        if copy:
+            _open_kept_copy(uid, copy, filepath, load_ui)
+        elif filepath:
+            bpy.ops.wm.open_mainfile(filepath=filepath, load_ui=load_ui, **kept.script_options(filepath))
+        else:
+            _open_untitled("", load_ui)
+    finally:
+        _OPENING_UID = None
+
+    prefs = get_addon_prefs()
+    prefs.active_tab_uid = uid
+    item = tab_by_uid(prefs, uid)
+    if item and not copy and item.filepath and (item.temp_filepath or item.is_virtual_dirty):
+        item.temp_filepath = ""
+        item.is_virtual_dirty = False
+    mark_prefs_dirty()
+
+
+def open_saved_file(prefs, item):
+    """Show the tab's .blend file itself, even if the tab has kept changes."""
+    global _OPENING_UID
+    _OPENING_UID = item.uid
+    try:
+        bpy.ops.wm.open_mainfile(filepath=item.filepath, load_ui=not prefs.keep_current_ui,
+                                 **kept.script_options(item.filepath))
+    finally:
+        _OPENING_UID = None
+
+
+def _open_untitled(path, load_ui):
+    """Open a file as a new project without a name (the start-up file if path is empty)."""
+    try:
+        if path:
+            bpy.ops.wm.read_homefile(filepath=path, load_ui=load_ui)
+        else:
+            bpy.ops.wm.read_homefile(use_empty=False, load_ui=load_ui)
+    except RuntimeError:
+        # Blender has already replaced the window's content with its default scene.
+        prefs = get_addon_prefs()
+        prefs.active_tab_uid = add_tab(prefs)
+        raise
+
+
+def _open_kept_copy(uid, copy, filepath, load_ui):
+    global _LAST_LOAD_UI
+    info = kept.describe(copy)
+    if info is None:
+        info = _convert_old_copy(uid, copy, filepath, load_ui)
+        copy = tab_by_uid(get_addon_prefs(), uid).temp_filepath
+    project = filepath or info["project"]
+    if project:
+        kept.open_as_project(copy, project, load_ui, set_load_ui=_LAST_LOAD_UI is not load_ui)
+        if not filepath:
+            _detach_window(uid, load_ui)
     else:
-        bpy.ops.wm.read_homefile(use_empty=False, load_ui=load_ui)
+        _open_untitled(copy, load_ui)
+    _LAST_LOAD_UI = load_ui
+    kept.unpack_painted_images(info.get("p"))
+
+
+def _detach_window(uid, load_ui):
+    """Turn the project in the window into an Untitled project that belongs to the tab uid.
+
+    An Untitled project has no folder, so relative texture and library paths become full paths.
+    """
+    if bpy.data.filepath:
+        bpy.ops.file.make_paths_absolute()
+    item = tab_by_uid(get_addon_prefs(), uid)
+    keep_window_in_tab(item, "")
+    _open_untitled(item.temp_filepath, load_ui)
+
+
+def detach_window_into_tab(prefs, uid):
+    """Make the window's content an independent Untitled project in the tab uid."""
+    global _OPENING_UID
+    _OPENING_UID = uid
+    try:
+        _detach_window(uid, not prefs.keep_current_ui)
+    finally:
+        _OPENING_UID = None
+    get_addon_prefs().active_tab_uid = uid
+    mark_prefs_dirty()
+
+
+def _convert_old_copy(uid, copy, filepath, load_ui):
+    """Rewrite a kept copy from before 1.3.1, whose relative paths start in the hidden folder."""
+    bpy.ops.wm.open_mainfile(filepath=copy, load_ui=load_ui, **kept.script_options(filepath or copy))
+    item = tab_by_uid(get_addon_prefs(), uid)
+    if filepath:
+        # Relative paths are only rewritten for the folder a file is saved in.
+        beside = os.path.join(os.path.dirname(filepath), f".smart-tabs-{uuid.uuid4().hex}.blend")
+        try:
+            internal_save_as_copy(beside, relative_remap=True)
+            bpy.ops.wm.open_mainfile(filepath=beside, load_ui=load_ui, **kept.script_options(filepath))
+        except RuntimeError:
+            bpy.ops.file.make_paths_absolute()      # the project's folder can't be used right now
+        finally:
+            kept.delete(beside)
+    else:
+        bpy.ops.file.make_paths_absolute()
+    keep_window_in_tab(item, filepath)
+    return kept.describe(item.temp_filepath)
+
+
+def split_kept_copy(prefs, item, label):
+    """Move a tab's kept changes to an own Untitled tab, because the window shows another version."""
+    idx = find_tab_index_by_uid(prefs, item.uid)
+    path, name = item.temp_filepath, os.path.splitext(item.display_name)[0]
+    item.temp_filepath = ""
+    item.is_virtual_dirty = False
+    new = tab_by_uid(prefs, add_tab(prefs, display_name=f"{name} ({label})", after=idx))
+    new.temp_filepath = path
+    new.is_virtual_dirty = True
+    return new.uid
+
+
+def is_copy_outdated(item):
+    """True if the project was saved again (by another Blender) after its changes were kept."""
+    try:
+        return os.path.getmtime(item.filepath) > os.path.getmtime(item.temp_filepath) + 1
+    except OSError:
+        return False
+
+
+def recover_kept_copies(prefs):
+    """Bring back unsaved work that no tab points to, after a crash or a second Blender.
+
+    The tab list is stored when Blender quits. The kept copies are on disk from the moment of
+    the tab switch and know their project, so nothing else has to be written while working.
+    """
+    folder = get_unsaved_dir()
+    is_default = _same_dir(get_config_dir(), default_data_dir())
+    used = {os.path.normcase(os.path.normpath(i.temp_filepath)) for i in prefs.open_files if i.temp_filepath}
+    recovered = 0
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        stem, ext = os.path.splitext(name)
+        if (ext.lower() != ".blend" or name.startswith(".") or os.path.normcase(os.path.normpath(path)) in used
+                or not kept.is_complete(path)):
+            continue
+        info = kept.describe(path)
+        if kept.used_elsewhere(info):
+            continue
+        if not is_default and (info or {}).get("h") != kept.home_id():
+            continue        # a shared Data Folder: this belongs to another Blender version
+        info = info or {}
+        project = info.get("project", "")
+
+        item = tab_by_uid(prefs, stem.split("-")[0])
+        if not item and project:
+            item = next((i for i in prefs.open_files if is_same_path(i.filepath, project)), None)
+            if not item:
+                item = tab_by_uid(prefs, add_tab(prefs, project))
+        if item and not has_kept_copy(item) and not is_kept_folder_missing(item):
+            item.temp_filepath = path
+            if not (item.filepath and is_copy_outdated(item)):
+                item.is_virtual_dirty = True
+                recovered += 1
+                continue
+            item.temp_filepath = ""
+        is_uid = len(stem.split("-")[0]) == 8 and all(c in "0123456789abcdef-" for c in stem)
+        label = info.get("n") or (item.display_name if item else "") or ("Unsaved Project" if is_uid else stem)
+        label = os.path.splitext(label)[0]
+        new = tab_by_uid(prefs, add_tab(prefs, display_name=label if label.endswith("(Recovered)") else f"{label} (Recovered)"))
+        new.temp_filepath = path
+        new.is_virtual_dirty = True
+        recovered += 1
+    if recovered:
+        mark_prefs_dirty()
+        notify("1 tab with unsaved work was recovered." if recovered == 1
+               else f"{recovered} tabs with unsaved work were recovered.")
+    return recovered
 
 
 def copy_blend_with_remap(src, dst):
-    """Copy a .blend file so its relative (//) paths still resolve from dst's folder.
+    """Copy a kept copy from before 1.3.1 so its relative (//) paths resolve from dst's folder.
 
-    A plain file copy keeps paths relative to the *source* folder, which breaks textures and
-    libraries once the copy lives in the cache folder. A background Blender re-saves the file
-    with relative_remap instead. Returns False if it had to fall back to a plain copy.
+    A background Blender re-saves the file with relative_remap. Raises an error if that fails,
+    because a plain copy would break textures and libraries.
     """
-    src_dir = os.path.normcase(os.path.dirname(os.path.abspath(src)))
-    dst_dir = os.path.normcase(os.path.dirname(os.path.abspath(dst)))
-    if src_dir == dst_dir:
-        shutil.copy2(src, dst)
-        return True
-
-    if os.path.exists(dst):
-        os.remove(dst)
     expr = (
         "import bpy, sys; "
         "bpy.ops.wm.save_as_mainfile(filepath=sys.argv[sys.argv.index('--') + 1], "
@@ -642,23 +925,11 @@ def copy_blend_with_remap(src, dst):
     ]
     try:
         result = subprocess.run(cmd, capture_output=True, timeout=600)
-        if result.returncode == 0 and os.path.exists(dst):
-            return True
+    except subprocess.SubprocessError as exc:
+        raise OSError(f"the background Blender did not finish: {exc}") from exc
+    if result.returncode or not os.path.exists(dst):
         print(f"[{ADDON_NAME}] remapped copy failed ({result.returncode}): {result.stderr[-500:]!r}")
-    except Exception as exc:
-        print(f"[{ADDON_NAME}] remapped copy failed: {exc}")
-
-    shutil.copy2(src, dst)
-    return False
-
-
-def remove_tab_temp_buffer(item):
-    """Safely delete an unsaved tab's temporary .blend buffer from disk."""
-    if item and item.temp_filepath and os.path.exists(item.temp_filepath):
-        try:
-            os.remove(item.temp_filepath)
-        except Exception:
-            pass
+        raise OSError("the background Blender could not write the file")
 
 
 def draw_about_support_ui(layout):
@@ -723,26 +994,50 @@ class TAB_PG_file_item(bpy.types.PropertyGroup):
     shading_type: StringProperty(default='SOLID')
 
 
+def read_sessions():
+    """The saved sessions as {name: entries}. Raises when the file is damaged."""
+    path = get_sessions_filepath()
+    if not os.path.exists(path):
+        return {}
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("not a list of sessions")
+    return data
+
+
+def write_sessions(data):
+    path = get_sessions_filepath()
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.replace(path + ".tmp", path)
+
+
 def get_session_enum_items(self, context):
     """Dynamically populate saved tab session presets with global reference caching."""
-    global _SESSION_ENUM_CACHE
-    _SESSION_ENUM_CACHE.clear()
-
-    sessions_file = get_sessions_filepath()
-    if os.path.exists(sessions_file):
-        try:
-            with open(sessions_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            for idx, name in enumerate(sorted(data.keys())):
-                count = len(data[name])
-                _SESSION_ENUM_CACHE.append(
-                    (name, f"{name} ({count} files)", f"Load session '{name}'", 'FILE_FOLDER', idx)
-                )
-        except Exception:
-            pass
-    if not _SESSION_ENUM_CACHE:
-        _SESSION_ENUM_CACHE.append(('NONE', "No Saved Sessions", "Save a session below first", 'INFO', 0))
+    try:
+        data = read_sessions()
+    except Exception:
+        data = {}
+    items = [(name, f"{name} ({len(data[name])} files)", f"Load session '{name}'", 'FILE_FOLDER', idx)
+             for idx, name in enumerate(sorted(data))]
+    if not items:
+        items = [('NONE', "No Saved Sessions", "Save a session below first", 'INFO', 0)]
+    if items != _SESSION_ENUM_CACHE:
+        _SESSION_ENUM_CACHE[:] = items
     return _SESSION_ENUM_CACHE
+
+
+# The chosen session is stored by name: its place in the list changes when others are added.
+def _get_selected_session(self):
+    names = [item[0] for item in get_session_enum_items(self, None)]
+    return names.index(self.selected_session_name) if self.selected_session_name in names else 0
+
+
+def _set_selected_session(self, value):
+    items = get_session_enum_items(self, None)
+    if 0 <= value < len(items):
+        self.selected_session_name = items[value][0]
 
 
 class TAB_AddonPreferences(bpy.types.AddonPreferences):
@@ -833,7 +1128,10 @@ class TAB_AddonPreferences(bpy.types.AddonPreferences):
         name="Saved Sessions",
         description="Select a saved tab session to load or delete",
         items=get_session_enum_items,
+        get=_get_selected_session,
+        set=_set_selected_session,
     )
+    selected_session_name: StringProperty(options={'HIDDEN'})
 
     node_preview: BoolProperty(
         name="Node Previews",
@@ -913,17 +1211,114 @@ class TAB_AddonPreferences(bpy.types.AddonPreferences):
 # Operators: Easy Asset Transfer (Ctrl+C / Ctrl+V Across Tabs)
 # -------------------------------------------------------------------
 
+def called_by_shortcut(event):
+    """False when a button or a menu entry was used, which always means our own copy and paste."""
+    if event.type in {'LEFTMOUSE', 'RIGHTMOUSE', 'RET', 'NUMPAD_ENTER'}:
+        return False
+    # A letter alone picks an entry in an open menu.
+    return len(event.type) > 1 or event.ctrl or event.oskey or event.alt or event.shift
+
+
+def shortcut_is_for_blender(context, event):
+    """Ctrl+C / Ctrl+V that Blender should handle itself. Ctrl+Alt+C / V is always ours."""
+    if event.alt or not called_by_shortcut(event):
+        return False
+    prefs = get_addon_prefs(context)
+    if prefs and not prefs.override_standard_copy_paste:
+        return True
+    return bool(context.area and context.area.type == 'VIEW_3D' and context.mode != 'OBJECT')
+
+
+def blender_clipboard_time():
+    """When Blender's own Copy Objects was last used, by any open Blender. 0 if never."""
+    base = os.path.dirname(os.path.normpath(bpy.app.tempdir))
+    try:
+        return os.path.getmtime(os.path.join(base, "copybuffer.blend"))
+    except OSError:
+        return 0
+
+
+def pointed_ids(struct):
+    """The data-blocks that a modifier, constraint or other settings point at."""
+    found = set()
+    for prop in struct.bl_rna.properties:
+        if prop.type == 'POINTER' and prop.identifier != "rna_type":
+            value = getattr(struct, prop.identifier, None)
+            if isinstance(value, bpy.types.ID):
+                found.add(value)
+    if getattr(struct, "type", "") == 'NODES':      # the inputs of a node group
+        try:
+            found.update(value for value in struct.values() if isinstance(value, bpy.types.ID))
+        except TypeError:
+            pass
+        inputs = getattr(getattr(struct, "properties", None), "inputs", None)      # Blender 5.2
+        if inputs is not None:
+            for prop in inputs.bl_rna.properties:
+                value = getattr(getattr(inputs, prop.identifier, None), "value", None)
+                if isinstance(value, bpy.types.ID):
+                    found.add(value)
+    for target in getattr(struct, "targets", None) or ():      # Armature constraint
+        if getattr(target, "target", None):
+            found.add(target.target)
+    return found
+
+
+def helper_objects(objects):
+    """Objects that the given ones need: Boolean cutters, mirror centers, constraint targets, curves..."""
+    found, todo = set(objects), list(objects)
+    while todo:
+        obj = todo.pop()
+        structs = list(obj.modifiers) + list(obj.constraints)
+        structs += [psys.settings for psys in obj.particle_systems if psys.settings]
+        if isinstance(obj.data, bpy.types.Curve):
+            structs.append(obj.data)
+        for struct in structs:
+            for block in pointed_ids(struct):
+                if isinstance(block, bpy.types.Collection):
+                    members = set(block.all_objects)
+                else:
+                    members = {block} if isinstance(block, bpy.types.Object) else set()
+                todo.extend(members - found)
+                found |= members
+    return found - set(objects)
+
+
+def tidy_hidden_objects(objects):
+    """Loaded objects that are not in the scene: remove those nobody points at, keep the others."""
+    objects = set(objects)
+    for obj in objects:
+        obj.use_fake_user = False
+    while objects:
+        used_by = bpy.data.user_map(subset=objects)
+        unused = {obj for obj in objects if not used_by.get(obj)}
+        if not unused:
+            break
+        objects -= unused      # their parents may be free now
+        for obj in unused:
+            bpy.data.objects.remove(obj)
+    for obj in objects:
+        if obj.users == 0:      # a modifier alone does not make Blender save the object
+            obj.use_fake_user = True
+
+
+def matrix_without_parent(obj):
+    """Where the object stands in the world, for pasting it without its parent."""
+    if obj.parent_type == 'OBJECT':
+        return obj.parent.matrix_world @ obj.matrix_parent_inverse @ obj.matrix_basis
+    return obj.matrix_world.copy()
+
+
 class SMART_TABS_OT_copy_tab_data(bpy.types.Operator):
     """Copy selected objects, materials, textures, modifiers, and node groups to the cross-tab clipboard"""
     bl_idname = "smart_tabs.copy_tab_data"
     bl_label = "Copy Objects & Materials to Tab Clipboard"
 
     def invoke(self, context, event):
-        prefs = get_addon_prefs(context)
-        if not event.alt:
-            if prefs and not prefs.override_standard_copy_paste:
-                return {'PASS_THROUGH'}
-            if context.area and context.area.type == 'VIEW_3D' and context.mode != 'OBJECT':
+        if shortcut_is_for_blender(context, event):
+            return {'PASS_THROUGH'}
+        if context.area and context.area.type == 'OUTLINER' and called_by_shortcut(event):
+            # A collection, material or other row: Blender's own copy knows these.
+            if any(not isinstance(block, bpy.types.Object) for block in context.selected_ids):
                 return {'PASS_THROUGH'}
         return self.execute(context)
 
@@ -934,6 +1329,9 @@ class SMART_TABS_OT_copy_tab_data(bpy.types.Operator):
         datablocks = set()
 
         selected_objs = list(context.selected_objects)
+        for obj in selected_objs:
+            if obj.mode != 'OBJECT':
+                obj.update_from_editmode()
 
         for obj in selected_objs:
             datablocks.add(obj)
@@ -949,32 +1347,13 @@ class SMART_TABS_OT_copy_tab_data(bpy.types.Operator):
             for psys in obj.particle_systems:
                 if psys.settings:
                     datablocks.add(psys.settings)
-                    if psys.settings.instance_object:
-                        datablocks.add(psys.settings.instance_object)
-                    if psys.settings.instance_collection:
-                        datablocks.add(psys.settings.instance_collection)
 
-            if not prefs or prefs.include_modifier_targets:
+        if not prefs or prefs.include_modifier_targets:
+            datablocks |= helper_objects(selected_objs)
+            for obj in selected_objs:
                 for mod in obj.modifiers:
-                    for prop_name in (
-                        "object",
-                        "target",
-                        "mirror_object",
-                        "object_from",
-                        "object_to",
-                        "curve",
-                        "project_limit_object",
-                    ):
-                        target_obj = getattr(mod, prop_name, None)
-                        if isinstance(target_obj, bpy.types.Object):
-                            datablocks.add(target_obj)
-                    if hasattr(mod, "node_group") and mod.node_group:
+                    if getattr(mod, "node_group", None):
                         datablocks.add(mod.node_group)
-
-                for con in obj.constraints:
-                    target_obj = getattr(con, "target", None)
-                    if isinstance(target_obj, bpy.types.Object):
-                        datablocks.add(target_obj)
 
         if not selected_objs or (prefs and prefs.include_all_materials):
             for mat in bpy.data.materials:
@@ -999,25 +1378,28 @@ class SMART_TABS_OT_copy_tab_data(bpy.types.Operator):
                 path_remap='ABSOLUTE',
                 fake_user=True,
             )
+            objects = [o for o in datablocks if isinstance(o, bpy.types.Object)]
             source_fp = bpy.data.filepath if (bpy.data.filepath and not is_temp_buffer_path(bpy.data.filepath)) else ""
             meta = {
                 "source_blend": source_fp,
-                "object_names": [o.name for o in datablocks if isinstance(o, bpy.types.Object)],
+                "object_names": [o.name for o in objects],
+                "without_parent": {o.name: [list(row) for row in matrix_without_parent(o)]
+                                   for o in objects if o.parent and o.parent not in datablocks},
                 "material_names": [m.name for m in datablocks if isinstance(m, bpy.types.Material)],
                 "node_group_names": [n.name for n in datablocks if isinstance(n, bpy.types.NodeTree)],
                 "world_name": copied_world_name,
             }
+            if selected_objs and bpy.ops.view3d.copybuffer.poll():
+                try:
+                    bpy.ops.view3d.copybuffer()
+                    meta["blender_clipboard_time"] = blender_clipboard_time()
+                except Exception:
+                    pass
             with open(meta_path, "w", encoding="utf-8") as f:
                 json.dump(meta, f, indent=2)
         except Exception as exc:
             self.report({'ERROR'}, f"Failed to write clipboard: {exc}")
             return {'CANCELLED'}
-
-        if selected_objs and bpy.ops.view3d.copybuffer.poll():
-            try:
-                bpy.ops.view3d.copybuffer()
-            except Exception:
-                pass
 
         obj_count = sum(1 for item in datablocks if isinstance(item, bpy.types.Object))
         mat_count = sum(1 for item in datablocks if isinstance(item, bpy.types.Material))
@@ -1059,17 +1441,25 @@ class SMART_TABS_OT_paste_tab_data(bpy.types.Operator):
 
     def invoke(self, context, event):
         prefs = get_addon_prefs(context)
-        if not event.alt:
-            if prefs and not prefs.override_standard_copy_paste:
-                return {'PASS_THROUGH'}
-            if context.area and context.area.type == 'VIEW_3D' and context.mode != 'OBJECT':
-                return {'PASS_THROUGH'}
+        if shortcut_is_for_blender(context, event):
+            return {'PASS_THROUGH'}
+        if not event.alt and called_by_shortcut(event) and self._blender_copied_last():
+            return {'PASS_THROUGH'}
         if prefs:
             self.reuse_existing = prefs.reuse_existing_materials
             self.paste_at_cursor = prefs.paste_at_cursor
             self.apply_world = prefs.include_world
             self.link_from_source = prefs.link_from_source
         return self.execute(context)
+
+    def _blender_copied_last(self):
+        try:
+            with open(get_clipboard_meta_filepath(), "r", encoding="utf-8") as f:
+                ours = json.load(f).get("blender_clipboard_time", 0)
+            ours = max(ours, os.path.getmtime(get_clipboard_filepath()))
+        except (OSError, ValueError, AttributeError, TypeError):
+            ours = 0
+        return blender_clipboard_time() > ours
 
     def execute(self, context):
         clipboard_path = get_clipboard_filepath()
@@ -1100,11 +1490,12 @@ class SMART_TABS_OT_paste_tab_data(bpy.types.Operator):
         existing_mats = {mat.name: mat for mat in bpy.data.materials}
         existing_ngs = {ng.name: ng for ng in bpy.data.node_groups}
         existing_imgs = {img.name: img for img in bpy.data.images}
+        existing_objects = set(bpy.data.objects)
+        wanted_objs = set(meta.get("object_names", []))
 
         try:
             with bpy.data.libraries.load(lib_path, link=use_live_link) as (data_from, data_to):
                 if use_live_link and meta:
-                    wanted_objs = set(meta.get("object_names", []))
                     wanted_mats = set(meta.get("material_names", []))
                     wanted_ngs = set(meta.get("node_group_names", []))
                     wanted_world = meta.get("world_name", "")
@@ -1117,9 +1508,12 @@ class SMART_TABS_OT_paste_tab_data(bpy.types.Operator):
                     orig_mat_names = list(data_from.materials)
                     orig_ng_names = list(data_from.node_groups)
                     orig_img_names = list(data_from.images)
-                    data_to.objects = list(data_from.objects)
+                    # What else is in the file (a parent, the members of a collection instance) comes
+                    # along where it is needed, but is not put in the scene.
+                    data_to.objects = [o for o in data_from.objects if o in wanted_objs or not meta]
                     data_to.worlds = list(data_from.worlds) if self.apply_world else []
 
+                object_names = list(data_to.objects)
                 data_to.materials = list(orig_mat_names)
                 data_to.node_groups = list(orig_ng_names)
                 data_to.images = list(orig_img_names)
@@ -1137,14 +1531,25 @@ class SMART_TABS_OT_paste_tab_data(bpy.types.Operator):
         pasted_objects = []
         selectable_objects = []
 
-        for obj in data_to.objects:
-            if obj is not None:
-                if obj.name not in target_collection.objects:
-                    target_collection.objects.link(obj)
-                pasted_objects.append(obj)
-                if obj.name in context.view_layer.objects and not obj.hide_viewport and not obj.hide_select:
-                    obj.select_set(True)
-                    selectable_objects.append(obj)
+        without_parent = meta.get("without_parent", {})
+        for name, obj in zip(object_names, data_to.objects):
+            if obj is None:
+                continue
+            # Compare the objects, not their names: a linked object can have the name of a local one.
+            if obj not in set(target_collection.objects):
+                target_collection.objects.link(obj)
+            pasted_objects.append(obj)
+            if name in without_parent and obj.parent and not use_live_link:
+                obj.parent = None
+                obj.matrix_world = Matrix(without_parent[name])
+        context.view_layer.update()      # makes the new objects known to the view layer
+        in_view_layer = set(context.view_layer.objects)
+        for obj in pasted_objects:
+            if obj in in_view_layer and not obj.hide_viewport and not obj.hide_select:
+                obj.select_set(True)
+                selectable_objects.append(obj)
+        if not use_live_link:
+            tidy_hidden_objects(set(bpy.data.objects) - existing_objects - set(pasted_objects))
 
         if selectable_objects:
             context.view_layer.objects.active = selectable_objects[0]
@@ -1278,17 +1683,10 @@ def read_attr_clipboard_meta():
 
 
 def modifier_dependencies(obj):
-    """Objects and node groups the object's modifiers point at (Boolean cutters, mirror objects...)."""
+    """Objects, node groups... the object's modifiers point at (Boolean cutters, mirror objects...)."""
     deps = set()
     for mod in obj.modifiers:
-        for prop_name in ("object", "target", "mirror_object", "object_from", "object_to",
-                          "curve", "project_limit_object", "offset_object", "start_cap", "end_cap",
-                          "collection", "texture"):
-            val = getattr(mod, prop_name, None)
-            if isinstance(val, bpy.types.ID):
-                deps.add(val)
-        if getattr(mod, "node_group", None):
-            deps.add(mod.node_group)
+        deps |= pointed_ids(mod)
     return deps
 
 
@@ -1491,29 +1889,44 @@ class OBJECT_OT_smart_tabs_paste_attributes(bpy.types.Operator):
         return self._paste_settings(context, meta, blend_path, same)
 
     def _paste_modifiers(self, context, meta, blend_path, same):
-        src = bpy.data.objects.get(meta.get("object", "")) if same else None
-        new_ids = {}
-        if src is None:
-            before = self._snapshot_ids()
-            try:
-                with bpy.data.libraries.load(blend_path, link=False) as (data_from, data_to):
-                    data_to.objects = [n for n in data_from.objects if n == meta.get("object")]
-            except Exception as exc:
-                self.report({'ERROR'}, f"Could not read the copied modifiers: {exc}")
-                return {'CANCELLED'}
-            src = data_to.objects[0] if data_to.objects else None
-            if src is None:
-                self.report({'ERROR'}, "The copied modifiers could not be loaded.")
-                return {'CANCELLED'}
-            new_ids = self._new_ids(before)
-            temp_src = True
-        else:
-            temp_src = False
+        # Always from the copied file: the object itself may have changed since the copy.
+        source_name = meta.get("object", "")
+        before = self._snapshot_ids()
+        reuse = ("objects", "collections", "node_groups", "textures") if same else ()
+        existing = {coll: {block.name: block for block in getattr(bpy.data, coll)} for coll in reuse}
+        try:
+            with bpy.data.libraries.load(blend_path, link=False) as (data_from, data_to):
+                data_to.objects = [source_name] if source_name in data_from.objects else []
+                for coll in reuse:
+                    names = [n for n in getattr(data_from, coll) if n != source_name or coll != "objects"]
+                    if coll == "objects":
+                        names = list(data_to.objects) + names
+                    setattr(data_to, coll, names)
+                loaded_names = {coll: list(getattr(data_to, coll)) for coll in reuse}
+        except Exception as exc:
+            self.report({'ERROR'}, f"Could not read the copied modifiers: {exc}")
+            return {'CANCELLED'}
+        src = data_to.objects[0] if data_to.objects else None
+        if src is None or not src.modifiers:
+            self.report({'ERROR'}, "The copied modifiers could not be loaded.")
+            return {'CANCELLED'}
+        # In the same project the modifiers keep using its own objects and node groups.
+        for coll in reuse:
+            for name, block in zip(loaded_names[coll], getattr(data_to, coll)):
+                own = existing[coll].get(name)
+                if block is None or block is src or own is None or own == block:
+                    continue
+                block.use_fake_user = False
+                block.user_remap(own)
+                getattr(bpy.data, coll).remove(block)
+        new_ids = self._new_ids(before)
 
-        targets = self._targets(context, src)
+        targets = self._targets(context)
+        original = bpy.data.objects.get(source_name) if same else None
+        if original in targets and len(targets) > 1:
+            targets.remove(original)
         if not targets:
-            if temp_src:
-                self._remove_temp_object(src, new_ids)
+            self._remove_temp_object(src, new_ids)
             self.report({'WARNING'}, "Select the objects to paste onto.")
             return {'CANCELLED'}
 
@@ -1532,14 +1945,18 @@ class OBJECT_OT_smart_tabs_paste_attributes(bpy.types.Operator):
                     except RuntimeError:
                         failed += 1
 
-        if temp_src:
-            # Objects the modifiers point at (Boolean cutters, mirror centers...) came along:
-            # put them in the scene so they can be seen and edited.
-            collection = get_safe_target_collection(context)
-            for dep in new_ids.get("objects", []):
-                if dep is not src and not dep.users_collection:
-                    collection.objects.link(dep)
-            self._remove_temp_object(src, new_ids)
+        # Objects the modifiers point at (Boolean cutters, mirror centers...) came along: put them in
+        # the scene so they can be seen and edited, with their parents.
+        needed = {o for o in modifier_dependencies(src) if isinstance(o, bpy.types.Object)}
+        for obj in list(needed):
+            while obj.parent:
+                obj = obj.parent
+                needed.add(obj)
+        collection = get_safe_target_collection(context)
+        for dep in new_ids.get("objects", []):
+            if dep in needed and dep != src and not dep.users_collection:
+                collection.objects.link(dep)
+        self._remove_temp_object(src, new_ids)
 
         count = len(meta.get("items", []))
         msg = f"Pasted {count} modifier(s) onto {len(targets)} object(s)."
@@ -1549,12 +1966,14 @@ class OBJECT_OT_smart_tabs_paste_attributes(bpy.types.Operator):
         return {'FINISHED'}
 
     def _remove_temp_object(self, src, new_ids):
+        others = [o for o in new_ids.get("objects", []) if o != src and not o.users_collection]
         bpy.data.objects.remove(src)
+        tidy_hidden_objects(others)
         self._cleanup_orphans(new_ids)
 
     def _paste_materials(self, context, meta, blend_path, same):
         names = meta.get("items", [])
-        if same:
+        if same and all(not n or n in bpy.data.materials for n in names):
             mats = [bpy.data.materials.get(n) if n else None for n in names]
         else:
             existing = {m.name: m for m in bpy.data.materials}
@@ -1581,18 +2000,29 @@ class OBJECT_OT_smart_tabs_paste_attributes(bpy.types.Operator):
             mats = [by_name.get(n) if n else None for n in names]
 
         targets = [o for o in context.selected_editable_objects
-                   if o.data is not None and hasattr(o.data, "materials")]
+                   if o.data is not None and hasattr(o.data, "materials") and o.data.is_editable]
         if not targets:
             self.report({'WARNING'}, "None of the selected objects can hold materials.")
             return {'CANCELLED'}
 
-        for obj in targets:
-            if self.mode == 'REPLACE':
-                obj.data.materials.clear()
+        # Slot by slot, so every face keeps its slot number. A mesh shared by several objects once.
+        for data in {o.data for o in targets}:
+            slots = data.materials
+            if self.mode == 'ADD':
+                for mat in mats:
+                    slots.append(mat)
+                continue
+            for i, mat in enumerate(mats):
+                if i < len(slots):
+                    slots[i] = mat
+                else:
+                    slots.append(mat)
+            while len(slots) > len(mats):
+                slots.pop(index=len(slots) - 1)
+        if self.mode == 'REPLACE':
+            for obj in targets:
                 for slot in obj.material_slots:
-                    slot.material = None
-            for mat in mats:
-                obj.data.materials.append(mat)
+                    slot.link = 'DATA'
         self.report({'INFO'}, f"Pasted {len(mats)} material(s) onto {len(targets)} object(s).")
         return {'FINISHED'}
 
@@ -1732,26 +2162,22 @@ class SMART_TABS_OT_new_project_tab(bpy.types.Operator):
         prefs = get_addon_prefs(context)
         if not prefs:
             return {'CANCELLED'}
+        if is_rendering(self):
+            return {'CANCELLED'}
 
         prefs.tab_mode = 'FILES'
         save_current_viewport_to_tab(context)
 
-        stash_active_tab(prefs)
+        try:
+            stash_active_tab(prefs)
+        except Exception as exc:
+            self.report({'ERROR'}, f"Could not keep the current tab's changes, no new tab was opened: {exc}")
+            return {'CANCELLED'}
 
-        next_title = generate_next_untitled_name(prefs)
-        new_item = prefs.open_files.add()
-        new_item.uid = uuid.uuid4().hex[:8]
-        new_item.display_name = next_title
-        new_item.has_custom_label = False
-        new_item.filepath = ""
-        new_item.temp_filepath = ""
-        new_item.is_virtual_dirty = False
-
-        prefs.active_tab_uid = new_item.uid
-        mark_prefs_dirty(context)
-
-        load_ui = not prefs.keep_current_ui
-        bpy.ops.wm.read_homefile(use_empty=False, load_ui=load_ui)
+        try:
+            open_tab_item_in_window(prefs, tab_by_uid(prefs, add_tab(prefs)))
+        except RuntimeError as exc:
+            self.report({'ERROR'}, f"Could not open a new project: {exc}")
         return {'FINISHED'}
 
 
@@ -1784,69 +2210,48 @@ class SMART_TABS_OT_duplicate_project_tab(bpy.types.Operator):
             return {'CANCELLED'}
 
         src_item = prefs.open_files[target_idx]
-        is_duplicating_active = bool(active_item and src_item.uid == active_item.uid)
-
-        save_current_viewport_to_tab(context)
-
-        if is_duplicating_active:
-            stash_active_tab(prefs)
-
-        new_uid = uuid.uuid4().hex[:8]
-        new_temp_path = os.path.join(get_unsaved_dir(), f"{new_uid}.blend")
+        src_uid = src_item.uid
+        is_duplicating_active = bool(active_item and src_uid == active_item.uid)
         base_title = src_item.display_name or (os.path.basename(src_item.filepath) if src_item.filepath else "Untitled 1")
         dup_title = generate_duplicate_tab_name(prefs, base_title)
-
-        paths_remapped = True
-        try:
-            if is_duplicating_active:
-                internal_save_as_copy(new_temp_path)
-            else:
-                if has_buffered_changes(src_item):
-                    src_disk_path = src_item.temp_filepath
-                elif src_item.filepath and os.path.exists(src_item.filepath):
-                    src_disk_path = src_item.filepath
-                else:
-                    src_disk_path = src_item.temp_filepath
-                if not src_disk_path or not os.path.exists(src_disk_path):
-                    self.report({'ERROR'}, f"Cannot duplicate '{base_title}': source file not found.")
-                    return {'CANCELLED'}
-                paths_remapped = copy_blend_with_remap(src_disk_path, new_temp_path)
-        except Exception as exc:
-            self.report({'ERROR'}, f"Failed to duplicate tab: {exc}")
+        if is_rendering(self):
             return {'CANCELLED'}
 
-        new_item = prefs.open_files.add()
-        new_item.uid = new_uid
-        new_item.display_name = dup_title
-        new_item.has_custom_label = False
-        new_item.filepath = ""
-        new_item.temp_filepath = new_temp_path
+        save_current_viewport_to_tab(context)
+        try:
+            stash_active_tab(prefs)
+        except Exception as exc:
+            self.report({'ERROR'}, f"Could not keep the current tab's changes, nothing was duplicated: {exc}")
+            return {'CANCELLED'}
+        if not is_duplicating_active:
+            try:
+                open_tab_item_in_window(prefs, tab_by_uid(prefs, src_uid))
+            except (OSError, RuntimeError) as exc:
+                switch_failed()
+                self.report({'ERROR'}, f"Cannot duplicate '{base_title}': {exc}")
+                return {'CANCELLED'}
+            prefs = get_addon_prefs()
+
+        # The window now shows the source, and its changes are kept. Turn the window into the copy.
+        src_idx = find_tab_index_by_uid(prefs, src_uid)
+        new_uid = add_tab(prefs, display_name=dup_title, after=src_idx)
+        new_item = tab_by_uid(prefs, new_uid)
         new_item.is_virtual_dirty = True
-        new_item.is_pinned = False
-        copy_viewport_state(src_item, new_item)
-
-        last_idx = len(prefs.open_files) - 1
-        insert_idx = min(target_idx + 1, last_idx)
-        if last_idx != insert_idx:
-            prefs.open_files.move(last_idx, insert_idx)
-
-        dup_item = prefs.open_files[insert_idx]
-        mark_prefs_dirty(context)
-
-        # Report before loading: the file load below replaces the current file's data.
-        if paths_remapped:
-            self.report({'INFO'}, f"Duplicated tab as '{dup_title}'.")
-        else:
-            self.report(
-                {'WARNING'},
-                f"Duplicated tab as '{dup_title}', but relative texture/library paths could not be "
-                "remapped. Use File > External Data > Make Paths Absolute in the source first if they break.",
-            )
-
-        if is_duplicating_active:
-            open_tab_item_in_window(prefs, dup_item)
-        else:
-            bpy.ops.smart_tabs.switch_blend_tab('INVOKE_DEFAULT', tab_uid=dup_item.uid)
+        copy_viewport_state(tab_by_uid(prefs, src_uid), new_item)
+        self.report({'INFO'}, f"Duplicated tab as '{dup_title}'.")
+        try:
+            detach_window_into_tab(prefs, new_uid)
+        except (OSError, RuntimeError, ValueError) as exc:
+            idx = find_tab_index_by_uid(prefs, new_uid)
+            if idx != -1:
+                remove_tab_temp_buffer(prefs.open_files[idx])
+                prefs.open_files.remove(idx)
+            self.report({'ERROR'}, f"Failed to duplicate tab: {exc}")
+            try:
+                open_tab_item_in_window(prefs, tab_by_uid(prefs, src_uid))     # undo the changed paths
+            except (OSError, RuntimeError):
+                pass
+            return {'CANCELLED'}
         return {'FINISHED'}
 
 
@@ -2011,8 +2416,11 @@ class SMART_TABS_OT_switch_blend_tab(bpy.types.Operator):
             return {'CANCELLED'}
 
         active_item, _ = get_active_tab_item(prefs)
-        if active_item and active_item.uid == target_item.uid:
+        target_uid = target_item.uid
+        if active_item and active_item.uid == target_uid:
             return {'FINISHED'}
+        if is_rendering(self):
+            return {'CANCELLED'}
 
         save_current_viewport_to_tab(context)
         try:
@@ -2022,7 +2430,14 @@ class SMART_TABS_OT_switch_blend_tab(bpy.types.Operator):
             return {'CANCELLED'}
 
         mark_prefs_dirty(context)
-        open_tab_item_in_window(prefs, target_item)
+        target_item = tab_by_uid(prefs, target_uid)
+        name = target_item.display_name
+        try:
+            open_tab_item_in_window(prefs, target_item)
+        except (OSError, RuntimeError, ValueError) as exc:
+            switch_failed()
+            self.report({'ERROR'}, f"Could not open '{name}': {str(exc).removeprefix('Error: ').strip()}")
+            return {'CANCELLED'}
         return {'FINISHED'}
 
 
@@ -2051,9 +2466,11 @@ class SMART_TABS_OT_close_blend_tab(bpy.types.Operator):
         target_item = prefs.open_files[self.index]
         active_item, _ = get_active_tab_item(prefs)
         is_closing_active = bool(active_item and active_item.uid == target_item.uid)
+        if is_closing_active and is_rendering(self):
+            return {'CANCELLED'}
 
-        if is_tab_item_dirty(target_item, is_closing_active):
-            self.close_action = 'SAVE_CLOSE' if is_closing_active else 'DISCARD_CLOSE'
+        if has_unsaved_work(target_item, is_closing_active):
+            self.close_action = 'SAVE_CLOSE'
             return context.window_manager.invoke_props_dialog(self, width=360)
 
         return self.execute(context)
@@ -2077,12 +2494,20 @@ class SMART_TABS_OT_close_blend_tab(bpy.types.Operator):
         target_uid = target_item.uid
         active_item, _ = get_active_tab_item(prefs)
         is_closing_active = bool(active_item and active_item.uid == target_uid)
+        saving = has_unsaved_work(target_item, is_closing_active) and self.close_action == 'SAVE_CLOSE'
+        needs_window = is_closing_active or (saving and not has_buffered_changes(target_item))
+        if needs_window and is_rendering(self):
+            return {'CANCELLED'}
 
-        if is_tab_item_dirty(target_item, is_closing_active) and self.close_action == 'SAVE_CLOSE':
+        if saving:
             if not is_closing_active and has_buffered_changes(target_item):
                 # A saved project with changes kept in the background: write them to its
                 # real file without loading it.
-                write_tab_buffer_to_file(target_item)
+                try:
+                    write_tab_buffer_to_file(target_item)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    self.report({'ERROR'}, f"Save failed, tab kept open: {exc}")
+                    return {'CANCELLED'}
             elif not is_closing_active:
                 # The background tab has to be loaded before it can be saved. Protect the
                 # current tab's work first, exactly as a normal tab switch would.
@@ -2092,40 +2517,62 @@ class SMART_TABS_OT_close_blend_tab(bpy.types.Operator):
                 except Exception as exc:
                     self.report({'ERROR'}, f"Could not keep the current tab's changes: {exc}")
                     return {'CANCELLED'}
-                mark_prefs_dirty(context)
-                open_tab_item_in_window(prefs, target_item)
+                try:
+                    open_tab_item_in_window(prefs, tab_by_uid(prefs, target_uid))
+                except (OSError, RuntimeError, ValueError) as exc:
+                    switch_failed()
+                    self.report({'ERROR'}, f"Could not open the tab to save it: {exc}")
+                    return {'CANCELLED'}
                 # Open the Save As browser only after the file load has fully finished.
                 call_deferred(lambda: bpy.ops.smart_tabs.save_as_and_close_tab('INVOKE_DEFAULT', tab_uid=target_uid))
                 return {'FINISHED'}
 
             elif target_item.filepath:
-                save_active_tab_to_disk(prefs)
-                target_item = prefs.open_files[find_tab_index_by_uid(prefs, target_uid)]
+                try:
+                    kept.save_painted_images()
+                    save_active_tab_to_disk(prefs)
+                except RuntimeError as exc:
+                    self.report({'ERROR'}, f"Save failed, tab kept open: {exc}")
+                    return {'CANCELLED'}
             else:
                 # Untitled/duplicated tab: the close happens only if the Save As completes.
                 bpy.ops.smart_tabs.save_as_and_close_tab('INVOKE_DEFAULT', tab_uid=target_uid)
                 return {'FINISHED'}
 
-        remember_closed_tab(target_item)
-        remove_tab_temp_buffer(target_item)
-        prefs.open_files.remove(self.index)
-        mark_prefs_dirty(context)
-
         if is_closing_active:
-            if len(prefs.open_files) > 0:
-                next_idx = min(self.index, len(prefs.open_files) - 1)
-                next_item = prefs.open_files[next_idx]
-                open_tab_item_in_window(prefs, next_item)
-            else:
-                next_title = generate_next_untitled_name(prefs)
-                new_item = prefs.open_files.add()
-                new_item.uid = uuid.uuid4().hex[:8]
-                new_item.display_name = next_title
-                new_item.has_custom_label = False
-                prefs.active_tab_uid = new_item.uid
-                bpy.ops.wm.read_homefile(use_empty=False, load_ui=not prefs.keep_current_ui)
+            # Open a neighbour first: this tab is removed only after another one is in the window.
+            open_neighbour_tab(prefs, target_uid)
+            prefs = get_addon_prefs()
 
+        idx = find_tab_index_by_uid(prefs, target_uid)
+        if idx != -1:
+            remember_closed_tab(prefs.open_files[idx])
+            remove_tab_temp_buffer(prefs.open_files[idx])
+            prefs.open_files.remove(idx)
+        mark_prefs_dirty(context)
         return {'FINISHED'}
+
+
+def open_neighbour_tab(prefs, uid):
+    """Show the tab after (or before) this one, or a new Untitled project if none can be opened."""
+    idx = find_tab_index_by_uid(prefs, uid)
+    uids = [item.uid for item in prefs.open_files]
+    failed = []
+    for other in uids[idx + 1:] + uids[:idx][::-1]:
+        item = tab_by_uid(prefs, other)
+        name = item.display_name
+        try:
+            open_tab_item_in_window(prefs, item)
+            break
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"[{ADDON_NAME}] could not open '{name}': {exc}")
+            failed.append(name)
+            prefs = get_addon_prefs()
+    else:
+        name = generate_next_untitled_name(prefs, exclude_item=tab_by_uid(prefs, uid))
+        open_tab_item_in_window(prefs, tab_by_uid(prefs, add_tab(prefs, display_name=name)))
+    if failed:
+        notify("Could not open: " + ", ".join(failed[:3]), 'ERROR')
 
 
 class SMART_TABS_OT_save_as_and_close_tab(bpy.types.Operator):
@@ -2139,6 +2586,8 @@ class SMART_TABS_OT_save_as_and_close_tab(bpy.types.Operator):
     check_existing: BoolProperty(default=True, options={'HIDDEN'})
 
     def invoke(self, context, event):
+        if is_rendering(self):
+            return {'CANCELLED'}
         prefs = get_addon_prefs(context)
         idx = find_tab_index_by_uid(prefs, self.tab_uid)
         name = prefs.open_files[idx].display_name if idx != -1 else ""
@@ -2168,6 +2617,7 @@ class SMART_TABS_OT_save_as_and_close_tab(bpy.types.Operator):
 
         filepath = bpy.path.ensure_ext(self.filepath, ".blend")
         try:
+            kept.save_painted_images()
             bpy.ops.wm.save_as_mainfile(filepath=filepath)
         except RuntimeError as exc:
             self.report({'ERROR'}, f"Save failed, tab kept open: {exc}")
@@ -2199,13 +2649,19 @@ class SMART_TABS_OT_discard_tab_changes(bpy.types.Operator):
             return {'CANCELLED'}
         active_item, _ = get_active_tab_item(prefs)
         is_active = bool(active_item and active_item.uid == item.uid)
-        remove_tab_temp_buffer(item)
-        item.temp_filepath = ""
-        item.is_virtual_dirty = False
-        mark_prefs_dirty(context)
+        uid, name = item.uid, item.display_name
+        if is_active and is_rendering(self):
+            return {'CANCELLED'}
         if is_active:
-            bpy.ops.wm.open_mainfile(filepath=item.filepath, load_ui=not prefs.keep_current_ui)
-        self.report({'INFO'}, f"Discarded unsaved changes in '{item.display_name}'.")
+            # The kept copy goes only after the saved file has opened.
+            try:
+                open_saved_file(prefs, item)
+            except RuntimeError as exc:
+                self.report({'ERROR'}, f"The saved file can't be opened, nothing was discarded: {exc}")
+                return {'CANCELLED'}
+        clear_kept_copy(tab_by_uid(get_addon_prefs(), uid))
+        mark_prefs_dirty(context)
+        self.report({'INFO'}, f"Discarded unsaved changes in '{name}'.")
         return {'FINISHED'}
 
 
@@ -2221,29 +2677,32 @@ class SMART_TABS_OT_save_all_tabs(bpy.types.Operator):
         active_item, _ = get_active_tab_item(prefs)
         active_uid = active_item.uid if active_item else ""
 
-        saved, untitled, not_remapped, failed = 0, [], 0, []
+        saved, untitled, failed = 0, [], []
         for item in list(prefs.open_files):
             is_active = item.uid == active_uid
-            if not is_tab_item_dirty(item, is_active):
+            if not has_unsaved_work(item, is_active):
                 continue
             if not item.filepath:
                 untitled.append(item.display_name)
                 continue
-            if is_active or not has_buffered_changes(item):
+            if is_active:
                 continue
             try:
-                if not write_tab_buffer_to_file(item):
-                    not_remapped += 1
+                if not has_buffered_changes(item):
+                    raise OSError("its kept changes can't be found")
+                write_tab_buffer_to_file(item)
                 saved += 1
             except Exception as exc:
                 failed.append(f"{item.display_name}: {exc}")
 
-        if active_item and active_item.filepath and is_tab_item_dirty(active_item, True):
+        if active_item and active_item.filepath and has_unsaved_work(active_item, True):
+            name = active_item.display_name
             try:
+                kept.save_painted_images()
                 save_active_tab_to_disk(prefs)
                 saved += 1
             except Exception as exc:
-                failed.append(f"{active_item.display_name}: {exc}")
+                failed.append(f"{name}: {exc}")
 
         mark_prefs_dirty(context)
         tag_redraw_all_tab_bars(context)
@@ -2254,9 +2713,7 @@ class SMART_TABS_OT_save_all_tabs(bpy.types.Operator):
         msg = f"Saved {saved} tab(s)." if saved else "Nothing to save."
         if untitled:
             msg += f" {len(untitled)} Untitled tab(s) need Save As first: " + ", ".join(untitled[:3])
-        if not_remapped:
-            msg += f" {not_remapped} file(s) were copied without fixing relative texture paths."
-        self.report({'WARNING'} if (untitled or not_remapped) else {'INFO'}, msg)
+        self.report({'WARNING'} if untitled else {'INFO'}, msg)
         return {'FINISHED'}
 
 
@@ -2268,6 +2725,8 @@ class SMART_TABS_OT_reopen_closed_tab(bpy.types.Operator):
     def execute(self, context):
         prefs = get_addon_prefs(context)
         if not prefs:
+            return {'CANCELLED'}
+        if is_rendering(self):
             return {'CANCELLED'}
         open_paths = {os.path.normcase(os.path.normpath(i.filepath)) for i in prefs.open_files if i.filepath}
         entries = load_closed_tabs()
@@ -2304,13 +2763,19 @@ class SMART_TABS_OT_save_tab_aware(bpy.types.Operator):
         prefs = get_addon_prefs(context)
         active_item, _ = get_active_tab_item(prefs) if prefs else (None, -1)
 
-        if active_item and active_item.filepath and is_loaded_from_buffer(active_item):
+        if active_item and active_item.filepath and is_temp_buffer_path(bpy.data.filepath):
             save_active_tab_to_disk(prefs)
             return {'FINISHED'}
-        if (active_item and not active_item.filepath) or not bpy.data.is_saved or is_temp_buffer_path(bpy.data.filepath):
-            return bpy.ops.wm.save_as_mainfile('INVOKE_DEFAULT')
-
-        return bpy.ops.wm.save_mainfile()
+        if not bpy.data.filepath or is_temp_buffer_path(bpy.data.filepath):
+            operator, call = bpy.ops.wm.save_as_mainfile, 'INVOKE_DEFAULT'
+        else:
+            # Like Blender's own shortcut, which also asks about changed images and newer files.
+            operator, call = bpy.ops.wm.save_mainfile, 'EXEC_DEFAULT' if bpy.app.background else 'INVOKE_DEFAULT'
+        options = {}
+        if "show_save_modified_images_dialog" in operator.get_rna_type().properties and call == 'INVOKE_DEFAULT':
+            options["show_save_modified_images_dialog"] = True
+        result = operator(call, **options)
+        return {'CANCELLED'} if result == {'CANCELLED'} else {'FINISHED'}
 
 
 # -------------------------------------------------------------------
@@ -2354,7 +2819,7 @@ class _BulkCloseTabsMixin:
         active_uid = active_item.uid if active_item else ""
         return [
             item for item in prefs.open_files
-            if item.uid in target_uids and is_tab_item_dirty(item, item.uid == active_uid)
+            if item.uid in target_uids and has_unsaved_work(item, item.uid == active_uid)
         ]
 
     def invoke(self, context, event):
@@ -2400,6 +2865,17 @@ class _BulkCloseTabsMixin:
         active_item, _ = get_active_tab_item(prefs)
         active_uid = active_item.uid if active_item else ""
 
+        if active_uid and active_uid in target_uids:
+            fallback = tab_by_uid(prefs, fallback_uid)
+            if not fallback:
+                return {'CANCELLED'}
+            try:
+                open_tab_item_in_window(prefs, fallback)
+            except (OSError, RuntimeError, ValueError) as exc:
+                self.report({'ERROR'}, f"Could not open the tab to keep, nothing was closed: {exc}")
+                return {'CANCELLED'}
+            prefs = get_addon_prefs()
+
         removed = 0
         for idx in range(len(prefs.open_files) - 1, -1, -1):
             item = prefs.open_files[idx]
@@ -2416,11 +2892,6 @@ class _BulkCloseTabsMixin:
         if kept_dirty:
             msg += f" Kept {kept_dirty} tab(s) with unsaved changes."
         self.report({'INFO'}, msg)
-
-        if active_uid and active_uid in target_uids:
-            fb_idx = find_tab_index_by_uid(prefs, fallback_uid)
-            if fb_idx != -1:
-                open_tab_item_in_window(prefs, prefs.open_files[fb_idx])
         return {'FINISHED'}
 
 
@@ -2713,6 +3184,8 @@ class SMART_TABS_OT_search_tabs_popup(bpy.types.Operator):
             return {'CANCELLED'}
 
         if prefs.tab_mode == 'FILES':
+            if is_rendering(self):
+                return {'CANCELLED'}
             bpy.ops.smart_tabs.switch_blend_tab('INVOKE_DEFAULT', tab_uid=self.target_tab)
         else:
             bpy.ops.smart_tabs.switch_scene_tab(scene_name=self.target_tab)
@@ -2739,13 +3212,32 @@ class SMART_TABS_OT_cycle_tabs(bpy.types.Operator):
             total = len(prefs.open_files)
             if total <= 1:
                 return {'FINISHED'}
+            if is_rendering(self):
+                return {'CANCELLED'}
 
-            _active_item, current_idx = get_active_tab_item(prefs)
-            next_idx = (current_idx + self.delta) % total if current_idx != -1 else 0
-            target_item = prefs.open_files[next_idx]
-
-            bpy.ops.smart_tabs.switch_blend_tab('INVOKE_DEFAULT', tab_uid=target_item.uid)
-            return {'FINISHED'}
+            _active_item, idx = get_active_tab_item(prefs)
+            if idx == -1:
+                idx = -1 if self.delta > 0 else 0
+            missing = []
+            for _step in range(total):
+                idx = (idx + self.delta) % total
+                item = prefs.open_files[idx]
+                if item.uid == prefs.active_tab_uid:
+                    break
+                if item.filepath and not os.path.exists(item.filepath) and not has_buffered_changes(item):
+                    missing.append(item.display_name)
+                    continue
+                try:
+                    result = bpy.ops.smart_tabs.switch_blend_tab('INVOKE_DEFAULT', tab_uid=item.uid)
+                except RuntimeError as exc:
+                    self.report({'ERROR'}, str(exc).removeprefix("Error: ").strip())
+                    return {'CANCELLED'}
+                if missing:
+                    notify("Skipped, file not found: " + ", ".join(missing[:3]))
+                return {'FINISHED'} if result == {'FINISHED'} else {'CANCELLED'}
+            if missing:
+                self.report({'WARNING'}, "No other tab can be opened, files not found: " + ", ".join(missing[:3]))
+            return {'CANCELLED'}
 
         elif prefs.tab_mode == 'SCENES':
             scenes = list(bpy.data.scenes)
@@ -2784,6 +3276,8 @@ class SMART_TABS_OT_add_blend_tab(bpy.types.Operator):
     def execute(self, context):
         prefs = get_addon_prefs(context)
         if not prefs or not self.filepath:
+            return {'CANCELLED'}
+        if self.switch_immediately and is_rendering(self):
             return {'CANCELLED'}
 
         prefs.tab_mode = 'FILES'
@@ -2857,7 +3351,7 @@ class SMART_TABS_OT_close_unpinned_tabs(_BulkCloseTabsMixin, bpy.types.Operator)
 
 
 class SMART_TABS_OT_clean_missing_tabs(bpy.types.Operator):
-    """Remove any tabs whose saved .blend file no longer exists on disk"""
+    """Remove tabs whose .blend file no longer exists. The open tab and tabs with unsaved changes stay"""
     bl_idname = "smart_tabs.clean_missing_tabs"
     bl_label = "Clean Missing File Tabs"
 
@@ -2866,16 +3360,24 @@ class SMART_TABS_OT_clean_missing_tabs(bpy.types.Operator):
         if not prefs:
             return {'CANCELLED'}
 
-        removed = 0
+        active_item, _ = get_active_tab_item(prefs)
+        active_uid = active_item.uid if active_item else ""
+        removed = stayed = 0
         for idx in range(len(prefs.open_files) - 1, -1, -1):
             item = prefs.open_files[idx]
             if item.filepath and not os.path.exists(item.filepath):
+                if item.uid == active_uid or item.is_virtual_dirty:
+                    stayed += 1
+                    continue
                 prefs.open_files.remove(idx)
                 removed += 1
 
         if removed:
             mark_prefs_dirty(context)
-        self.report({'INFO'}, f"Removed {removed} missing file tab(s).")
+        msg = f"Removed {removed} missing file tab(s)."
+        if stayed:
+            msg += f" {stayed} stayed because they are open or have unsaved changes."
+        self.report({'INFO'}, msg)
         return {'FINISHED'}
 
 
@@ -2908,20 +3410,14 @@ class SMART_TABS_OT_save_tab_session(bpy.types.Operator):
             self.report({'WARNING'}, "Save your projects to disk before saving a session.")
             return {'CANCELLED'}
 
-        sessions_file = get_sessions_filepath()
-        data = {}
-        if os.path.exists(sessions_file):
-            try:
-                with open(sessions_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-            except Exception:
-                data = {}
-
-        data[session_name] = saved_items
-
         try:
-            with open(sessions_file, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+            try:
+                data = read_sessions()
+            except ValueError:      # damaged: keep it for a repair and start a new file
+                os.replace(get_sessions_filepath(), get_sessions_filepath() + ".damaged")
+                data = {}
+            data[session_name] = saved_items
+            write_sessions(data)
         except Exception as exc:
             self.report({'ERROR'}, f"Failed to save session: {exc}")
             return {'CANCELLED'}
@@ -2946,18 +3442,14 @@ class SMART_TABS_OT_load_tab_session(bpy.types.Operator):
             self.report({'WARNING'}, "No saved session selected.")
             return {'CANCELLED'}
 
-        sessions_file = get_sessions_filepath()
-        if not os.path.exists(sessions_file):
-            return {'CANCELLED'}
-
         try:
-            with open(sessions_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
+            entries = read_sessions().get(prefs.selected_session, [])
         except Exception as exc:
             self.report({'ERROR'}, f"Could not read sessions file: {exc}")
             return {'CANCELLED'}
-
-        entries = data.get(prefs.selected_session, [])
+        if not entries:
+            self.report({'WARNING'}, "This session has no projects. Your tabs stay as they are.")
+            return {'CANCELLED'}
         if self.replace_current:
             # Replace saved project tabs only. Keep the active tab (it is still open in the
             # window) and any Untitled/duplicated tab, whose work exists only in its buffer.
@@ -2965,7 +3457,7 @@ class SMART_TABS_OT_load_tab_session(bpy.types.Operator):
             active_uid = active_item.uid if active_item else ""
             for idx in range(len(prefs.open_files) - 1, -1, -1):
                 item = prefs.open_files[idx]
-                if item.filepath and item.uid != active_uid and not has_buffered_changes(item):
+                if item.filepath and item.uid != active_uid and not item.is_virtual_dirty:
                     prefs.open_files.remove(idx)
 
         existing_paths = {os.path.normpath(i.filepath) for i in prefs.open_files if i.filepath}
@@ -2994,28 +3486,28 @@ class SMART_TABS_OT_delete_tab_session(bpy.types.Operator):
     bl_idname = "smart_tabs.delete_tab_session"
     bl_label = "Delete Saved Session"
 
+    def invoke(self, context, event):
+        prefs = get_addon_prefs(context)
+        if not prefs or prefs.selected_session == 'NONE':
+            self.report({'WARNING'}, "No saved session selected.")
+            return {'CANCELLED'}
+        return context.window_manager.invoke_confirm(
+            self, event, title="Delete Session", confirm_text="Delete", icon='WARNING',
+            message=f"Delete the session '{prefs.selected_session}'? Its projects are not deleted.")
+
     def execute(self, context):
         prefs = get_addon_prefs(context)
         if not prefs or prefs.selected_session == 'NONE':
             return {'CANCELLED'}
-
-        sessions_file = get_sessions_filepath()
-        if not os.path.exists(sessions_file):
-            return {'CANCELLED'}
-
+        removed_name = prefs.selected_session
         try:
-            with open(sessions_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            removed_name = prefs.selected_session
-            if removed_name in data:
-                del data[removed_name]
-                with open(sessions_file, "w", encoding="utf-8") as f:
-                    json.dump(data, f, indent=2)
-                self.report({'INFO'}, f"Deleted session '{removed_name}'.")
+            data = read_sessions()
+            data.pop(removed_name, None)
+            write_sessions(data)
         except Exception as exc:
             self.report({'ERROR'}, f"Failed to delete session: {exc}")
             return {'CANCELLED'}
-
+        self.report({'INFO'}, f"Deleted session '{removed_name}'.")
         return {'FINISHED'}
 
 
@@ -3039,127 +3531,167 @@ class SMART_TABS_OT_switch_scene_tab(bpy.types.Operator):
 # -------------------------------------------------------------------
 
 def ensure_initial_tab_exists():
-    """Ensure at least one active tab exists on Blender startup."""
+    """Match the stored tabs with the file Blender started with, and bring back unsaved work."""
+    global _STARTED
     prefs = get_addon_prefs(bpy.context)
     if not prefs:
         return None
+    _STARTED = True
     try:
         if remap_legacy_buffer_paths(prefs):
             mark_prefs_dirty(bpy.context)
-    except Exception as exc:
-        print(f"[{ADDON_NAME}] could not update tab buffer paths: {exc}")
-
-    current_fp = bpy.data.filepath
-    if current_fp and not is_temp_buffer_path(current_fp):
-        norm_cur = os.path.normpath(current_fp)
-        for item in prefs.open_files:
-            if item.filepath and os.path.normpath(item.filepath) == norm_cur:
-                prefs.active_tab_uid = item.uid
-                return None
-
-        new_item = prefs.open_files.add()
-        new_item.uid = uuid.uuid4().hex[:8]
-        new_item.filepath = current_fp
-        new_item.display_name = os.path.basename(current_fp)
-        new_item.has_custom_label = False
-        prefs.active_tab_uid = new_item.uid
-        mark_prefs_dirty(bpy.context)
-    elif current_fp:
-        # The window already holds a cached Untitled/duplicate buffer (e.g. add-on re-enabled).
-        norm_cur = os.path.normcase(os.path.normpath(current_fp))
-        for item in prefs.open_files:
-            if item.temp_filepath and os.path.normcase(os.path.normpath(item.temp_filepath)) == norm_cur:
-                prefs.active_tab_uid = item.uid
-                return None
-    else:
-        # Keep unsaved/duplicated tabs whose buffer still exists on disk so their work can be
-        # reopened after a restart. Only drop empty Untitled tabs that never held any data.
+        # Forget kept copies that are really gone, but not while their drive is unplugged. An
+        # Untitled tab without one never held any work.
         for idx in range(len(prefs.open_files) - 1, -1, -1):
             item = prefs.open_files[idx]
-            if item.filepath:
+            if has_kept_copy(item) or is_kept_folder_missing(item):
                 continue
-            if item.temp_filepath and os.path.exists(item.temp_filepath):
-                continue
+            item.temp_filepath = ""
+            item.is_virtual_dirty = False
+        recover_kept_copies(prefs)
+    except Exception as exc:
+        print(f"[{ADDON_NAME}] could not look for unsaved work: {exc}")
+
+    current_fp = bpy.data.filepath
+    if current_fp:
+        show_loaded_file(prefs, current_fp, at_start=True)
+        return None
+
+    for idx in range(len(prefs.open_files) - 1, -1, -1):
+        item = prefs.open_files[idx]
+        if not item.filepath and not item.temp_filepath:
             prefs.open_files.remove(idx)
-
-        next_title = generate_next_untitled_name(prefs)
-        new_item = prefs.open_files.add()
-        new_item.uid = uuid.uuid4().hex[:8]
-        new_item.display_name = next_title
-        new_item.has_custom_label = False
-        prefs.active_tab_uid = new_item.uid
-        mark_prefs_dirty(bpy.context)
-
+    prefs.active_tab_uid = add_tab(prefs)
     return None
 
 
+def show_loaded_file(prefs, path, at_start=False, recovered=False):
+    """Make the tab of the file in the window the active one, without losing its kept changes."""
+    global _UNSAVED_WINDOW
+    if is_temp_buffer_path(path):
+        # A kept copy was opened as a normal file: open it again as the project it belongs to.
+        item = next((i for i in prefs.open_files if is_same_path(i.temp_filepath, path)), None)
+        if not item:
+            item = tab_by_uid(prefs, add_tab(prefs, display_name=f"{os.path.splitext(os.path.basename(path))[0]} (Recovered)"))
+            item.temp_filepath = path
+            item.is_virtual_dirty = True
+        prefs.active_tab_uid = item.uid
+        open_kept_changes_deferred(item.uid, "")
+        return
+
+    item = next((i for i in prefs.open_files if is_same_path(i.filepath, path)), None)
+    if not item:
+        active, _ = get_active_tab_item(prefs)
+        if not at_start and active and not active.filepath and not active.is_virtual_dirty and not active.temp_filepath:
+            item = active       # an empty Untitled tab: use it
+            item.filepath = path
+            if not (item.has_custom_label and item.display_name):
+                item.display_name = os.path.basename(path)
+        else:
+            item = tab_by_uid(prefs, add_tab(prefs, path))
+        mark_prefs_dirty(bpy.context)
+    elif item.temp_filepath or item.is_virtual_dirty:
+        if not item.temp_filepath or not (has_kept_copy(item) or is_kept_folder_missing(item)):
+            item.temp_filepath = ""
+            item.is_virtual_dirty = False
+        elif (recovered or is_kept_folder_missing(item) or is_copy_outdated(item)
+                or (not at_start and prefs.active_tab_uid == item.uid)
+                or (at_start and not _LOADED_AT_START and bpy.data.is_dirty)):
+            # The window shows another version on purpose (File > Revert, a recovered file, or a
+            # project that was saved again elsewhere), or it was edited before the add-on was
+            # switched on: the kept changes get a tab of their own.
+            uid = item.uid
+            split_kept_copy(prefs, item, "kept changes")
+            item = tab_by_uid(prefs, uid)
+            notify(f"The kept changes of '{item.display_name}' are now in the tab next to it.")
+        else:
+            open_kept_changes_deferred(item.uid, f"'{item.display_name}' has unsaved changes. They are shown now.")
+        mark_prefs_dirty(bpy.context)
+    if recovered:
+        _UNSAVED_WINDOW = True
+    prefs.active_tab_uid = item.uid
+
+
+def open_kept_changes_deferred(uid, message):
+    """Load a tab's kept copy right after the user opened the file it belongs to."""
+    def _open():
+        prefs = get_addon_prefs(bpy.context)
+        item = tab_by_uid(prefs, uid)
+        if not item or prefs.active_tab_uid != uid:
+            return
+        try:
+            open_tab_item_in_window(prefs, item)
+            if message:
+                notify(message)
+        except (OSError, RuntimeError, ValueError) as exc:
+            # The window shows the saved file, so the kept changes must not stay in this tab.
+            prefs = get_addon_prefs(bpy.context)
+            item = tab_by_uid(prefs, uid)
+            if item and item.filepath and item.temp_filepath:
+                split_kept_copy(prefs, item, "kept changes")
+            notify(f"The kept changes could not be opened: {exc}", 'ERROR')
+    call_deferred(_open, delay=0.02)
+
+
 @persistent
-def on_file_loaded(_dummy):
+def on_file_loaded(loaded_path=None, _unused=None):
     """Sync tab strip whenever a .blend file or new scene is opened."""
+    global _LAST_LOAD_UI, _UNSAVED_WINDOW, _PACKED_IMAGES, _LOADED_AT_START
+    _UNSAVED_WINDOW = False
+    _PACKED_IMAGES = []
     prefs = get_addon_prefs(bpy.context)
     if not prefs:
         return
+    if prefs.remember_viewport_state and (_OPENING_UID or bpy.data.filepath):
+        bpy.app.timers.register(restore_viewport_from_active_tab, first_interval=0.05)
+    if _OPENING_UID:
+        prefs.active_tab_uid = _OPENING_UID
+        return
+    _LAST_LOAD_UI = None
+    if not _STARTED and not bpy.app.background:
+        _LOADED_AT_START = True
+        return      # ensure_initial_tab_exists does this once the start-up is finished
 
     current_fp = bpy.data.filepath
-
-    if is_temp_buffer_path(current_fp):
-        if prefs.remember_viewport_state:
-            bpy.app.timers.register(restore_viewport_from_active_tab, first_interval=0.05)
-        return
-
     if current_fp:
-        norm_cur = os.path.normpath(current_fp)
-        matched_item = None
-        for item in prefs.open_files:
-            if item.filepath and os.path.normpath(item.filepath) == norm_cur:
-                matched_item = item
-                break
-
-        if not matched_item:
-            prev_item, _ = get_active_tab_item(prefs)
-            if prev_item and not prev_item.filepath and not prev_item.is_virtual_dirty and not prev_item.temp_filepath:
-                matched_item = prev_item
-            else:
-                matched_item = prefs.open_files.add()
-                matched_item.uid = uuid.uuid4().hex[:8]
-
-            matched_item.filepath = current_fp
-            if not (matched_item.has_custom_label and matched_item.display_name):
-                matched_item.display_name = os.path.basename(current_fp)
-            matched_item.is_virtual_dirty = False
-            mark_prefs_dirty(bpy.context)
-
-        prefs.active_tab_uid = matched_item.uid
-
-        if prefs.remember_viewport_state:
-            bpy.app.timers.register(restore_viewport_from_active_tab, first_interval=0.05)
+        recovered = isinstance(loaded_path, str) and bool(loaded_path) and not is_same_path(loaded_path, current_fp)
+        show_loaded_file(prefs, current_fp, recovered=recovered)
         return
 
     active_item, _ = get_active_tab_item(prefs)
-    if not active_item or active_item.filepath:
-        next_title = generate_next_untitled_name(prefs)
-        new_item = prefs.open_files.add()
-        new_item.uid = uuid.uuid4().hex[:8]
-        new_item.display_name = next_title
-        new_item.has_custom_label = False
-        prefs.active_tab_uid = new_item.uid
-        mark_prefs_dirty(bpy.context)
+    if active_item and not active_item.filepath and not active_item.temp_filepath:
+        active_item.is_virtual_dirty = False        # Blender has asked about its changes already
+    else:
+        prefs.active_tab_uid = add_tab(prefs)
 
 
 @persistent
-def on_file_saved(_dummy):
+def on_before_save(_path=None, _unused=None):
+    global _DIRTY_BEFORE_SAVE
+    _DIRTY_BEFORE_SAVE = bpy.data.is_dirty or _UNSAVED_WINDOW
+
+
+@persistent
+def on_file_saved(saved_path=None, _unused=None):
     """Keep the tab bar in step with saves. Kept light, because Ctrl+S is pressed constantly.
 
     A normal save of the file the active tab already shows changes nothing, so it returns at
-    once. Only Save As, saving an Untitled tab, or File > Save on a kept-changes copy updates
-    the tabs. Viewport state is stored on tab switch, not here.
+    once. Only Save As, saving an Untitled tab, or saving kept changes updates the tabs.
+    Viewport state is stored on tab switch, not here.
     """
+    global _UNSAVED_WINDOW
     if _INTERNAL_SAVE_DEPTH:
-        # The add-on wrote a buffer or a copy (e.g. Duplicate Tab); the tabs are unchanged.
+        # The add-on wrote a kept copy or a version; the tabs are unchanged.
         return
     current_fp = bpy.data.filepath
+    if isinstance(saved_path, str) and saved_path != current_fp and not is_same_path(saved_path, current_fp):
+        # Save Copy or Save Startup File: the project itself was not saved.
+        if _DIRTY_BEFORE_SAVE:
+            stay_marked_as_changed()
+        return
     if not current_fp:
         return
+    _UNSAVED_WINDOW = False
 
     prefs = get_addon_prefs(bpy.context)
     if not prefs:
@@ -3171,66 +3703,41 @@ def on_file_saved(_dummy):
         return
 
     if is_temp_buffer_path(current_fp):
-        if _INTERNAL_SAVE_DEPTH == 0:
-            # The user pressed File > Save while an Untitled/duplicated tab's buffer was loaded.
-            # Blender wrote into the add-on's cache folder, not a real project file. Keep the
-            # tab marked unsaved and ask for a real location.
-            item, _ = get_active_tab_item(prefs)
-            if item:
-                item.is_virtual_dirty = True
-                mark_prefs_dirty(bpy.context)
-            if item and item.filepath:
-                # A saved project with background changes: File > Save goes to its real file.
-                uid = item.uid
+        # The window shows a hidden file under its own path, for example one opened by hand.
+        # Save the real project right away: when Blender quits there is no later.
+        if active_item and active_item.filepath and not is_temp_buffer_path(active_item.filepath):
+            bpy.ops.wm.save_as_mainfile(filepath=active_item.filepath, relative_remap=True)
+        elif active_item:
+            uid = active_item.uid
+            if not has_kept_copy(active_item):
+                active_item.temp_filepath = current_fp
+            active_item.is_virtual_dirty = True
+            mark_prefs_dirty(bpy.context)
 
-                def _save_real():
-                    p = get_addon_prefs(bpy.context)
-                    it, _ = get_active_tab_item(p) if p else (None, -1)
-                    if it and it.uid == uid:
-                        save_active_tab_to_disk(p)
-                call_deferred(_save_real)
-            else:
-                call_deferred(lambda: bpy.ops.wm.save_as_mainfile('INVOKE_DEFAULT'))
+            def _ask():
+                if get_addon_prefs(bpy.context).active_tab_uid == uid:
+                    bpy.ops.wm.save_as_mainfile('INVOKE_DEFAULT')
+            call_deferred(_ask)
         return
 
-    norm_cur = os.path.normpath(current_fp)
-
-    existing_with_path = None
-    for item in prefs.open_files:
-        if item.filepath and os.path.normpath(item.filepath) == norm_cur:
-            existing_with_path = item
-            break
-
-    if existing_with_path:
-        if active_item and active_item.uid != existing_with_path.uid and not active_item.filepath:
-            if active_item.has_custom_label and active_item.display_name:
-                existing_with_path.display_name = active_item.display_name
-                existing_with_path.has_custom_label = True
-            remove_tab_temp_buffer(active_item)
-            idx = list(prefs.open_files).index(active_item)
-            prefs.open_files.remove(idx)
-        if not (existing_with_path.has_custom_label and existing_with_path.display_name):
-            existing_with_path.display_name = os.path.basename(current_fp)
-        remove_tab_temp_buffer(existing_with_path)
-        existing_with_path.temp_filepath = ""
-        existing_with_path.is_virtual_dirty = False
-        prefs.active_tab_uid = existing_with_path.uid
-    elif active_item:
+    # Removing a tab moves the others, so look the tab up again by its uid afterwards.
+    target = next((i for i in prefs.open_files if is_same_path(i.filepath, current_fp)), None)
+    if target and active_item and active_item.uid != target.uid and not active_item.filepath:
+        target_uid = target.uid
+        if active_item.has_custom_label and active_item.display_name:
+            target.display_name = active_item.display_name
+            target.has_custom_label = True
         remove_tab_temp_buffer(active_item)
-        active_item.temp_filepath = ""
-        active_item.filepath = current_fp
-        if not (active_item.has_custom_label and active_item.display_name):
-            active_item.display_name = os.path.basename(current_fp)
-        active_item.is_virtual_dirty = False
-        prefs.active_tab_uid = active_item.uid
-    else:
-        new_item = prefs.open_files.add()
-        new_item.uid = uuid.uuid4().hex[:8]
-        new_item.filepath = current_fp
-        new_item.display_name = os.path.basename(current_fp)
-        new_item.has_custom_label = False
-        prefs.active_tab_uid = new_item.uid
+        prefs.open_files.remove(find_tab_index_by_uid(prefs, active_item.uid))
+        target = tab_by_uid(prefs, target_uid)
+    if not target:
+        target = active_item or tab_by_uid(prefs, add_tab(prefs, current_fp))
+        target.filepath = current_fp
 
+    clear_kept_copy(target)
+    if not (target.has_custom_label and target.display_name):
+        target.display_name = os.path.basename(current_fp)
+    prefs.active_tab_uid = target.uid
     mark_prefs_dirty(bpy.context)
 
 
@@ -3770,21 +4277,28 @@ def register():
 
     if on_file_loaded not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(on_file_loaded)
+    if on_before_save not in bpy.app.handlers.save_pre:
+        bpy.app.handlers.save_pre.append(on_before_save)
     if on_file_saved not in bpy.app.handlers.save_post:
         bpy.app.handlers.save_post.append(on_file_saved)
 
-    bpy.app.timers.register(ensure_initial_tab_exists, first_interval=0.1)
+    bpy.app.timers.register(ensure_initial_tab_exists, first_interval=0.1, persistent=True)
     gt_updates.register(__package__)  # github build only
 
 
 def unregister():
     gt_updates.unregister()  # github build only
+    if bpy.app.timers.is_registered(ensure_initial_tab_exists):
+        bpy.app.timers.unregister(ensure_initial_tab_exists)
+    kept.release_lock()
     unregister_keymaps()
     bpy.types.OUTLINER_MT_object.remove(draw_object_context_copy_paste)
     bpy.types.VIEW3D_MT_object_context_menu.remove(draw_object_context_copy_paste)
 
     if on_file_saved in bpy.app.handlers.save_post:
         bpy.app.handlers.save_post.remove(on_file_saved)
+    if on_before_save in bpy.app.handlers.save_pre:
+        bpy.app.handlers.save_pre.remove(on_before_save)
     if on_file_loaded in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(on_file_loaded)
 
