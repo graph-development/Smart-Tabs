@@ -13,7 +13,7 @@ Free and open source (GPL) · Blender 4.2+ · Windows, macOS, Linux
 **Work faster**
 - Switch projects with one click or Ctrl+Page Down / Page Up, right in the 3D Viewport header
 - No "save changes?" pop-up: edits stay in the tab (marked *) until you save
-- **Save All** (Ctrl+Alt+S) and a ⚠ counter showing how many tabs are unsaved
+- **Save All** (Ctrl+Shift+Alt+S) and a ⚠ counter showing how many tabs are unsaved
 - **Reopen Closed Tab** (Ctrl+Alt+T)
 - Unsaved work is kept safe in its tab, even after a restart or a crash
 - Each tab remembers its camera view and shading
@@ -44,7 +44,7 @@ Free and open source (GPL) · Blender 4.2+ · Windows, macOS, Linux
 
 ## Install
 
-1. Download `Smart_Tabs_v1.3.1.zip` from the [latest release](https://github.com/graph-development/Smart-Tabs/releases/latest). **Don't unzip it.**
+1. Download `Smart_Tabs_v1.3.2.zip` from the [latest release](https://github.com/graph-development/Smart-Tabs/releases/latest). **Don't unzip it.**
 2. In Blender: **Edit › Preferences › Get Extensions › ⌄ (top right) › Install from Disk…**
 3. Choose the ZIP. The tabs appear in the 3D Viewport header. Press **N › Smart Tabs** for all options.
 
@@ -78,7 +78,7 @@ https://graph-development.github.io/blender-addon-updates/index.json
 
 Copyright (C) 2026 Graph Dev. Smart Tabs is licensed under the [GNU General Public License v3.0 or later](LICENSE). Anyone who shares or sells a version must keep it under the GPL and provide the source code. The no-resale line above is a request from us and does not change the license. See [NOTICE.txt](NOTICE.txt).
 
-## Support
+## Questions and bugs
 
 Questions or bugs: open an [Issue](https://github.com/graph-development/Smart-Tabs/issues)
 

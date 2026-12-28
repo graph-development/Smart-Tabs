@@ -23,8 +23,9 @@ from . import arrange, batch, cleanup, kept, node_preview, origin, versions
 from . import gt_updates  # github build only
 
 ADDON_NAME = "Smart Tabs"
-ADDON_VERSION = "1.3.1"
+ADDON_VERSION = "1.3.2"
 ADDON_AUTHOR = "Graph Dev"
+ADDON_GUIDE_URL = "https://github.com/graph-development/Smart-Tabs/blob/main/docs/Smart%20Tabs%20User%20Guide.pdf"
 ADDON_SUPPORT_URL = "https://github.com/graph-development/Smart-Tabs/issues"
 
 # Global caches to prevent Blender C-RNA garbage collection glitches on dynamic EnumProperties
@@ -941,6 +942,7 @@ def draw_about_support_ui(layout):
     col.label(text=f"Author: {ADDON_AUTHOR}", icon='USER')
     col.separator(factor=0.8)
 
+    col.operator("wm.url_open", text="User Guide", icon='HELP').url = ADDON_GUIDE_URL
     op = col.operator("wm.url_open", text="Report a Bug / Get Help", icon='URL')
     op.url = ADDON_SUPPORT_URL
 
@@ -4224,7 +4226,7 @@ def register_keymaps():
     kmi_save = km_win.keymap_items.new(SMART_TABS_OT_save_tab_aware.bl_idname, 'S', 'PRESS', ctrl=True)
     addon_keymaps.append((km_win, kmi_save))
 
-    kmi_save_all = km_win.keymap_items.new(SMART_TABS_OT_save_all_tabs.bl_idname, 'S', 'PRESS', ctrl=True, alt=True)
+    kmi_save_all = km_win.keymap_items.new(SMART_TABS_OT_save_all_tabs.bl_idname, 'S', 'PRESS', ctrl=True, alt=True, shift=True)
     addon_keymaps.append((km_win, kmi_save_all))
 
     kmi_reopen = km_win.keymap_items.new(SMART_TABS_OT_reopen_closed_tab.bl_idname, 'T', 'PRESS', ctrl=True, alt=True)
