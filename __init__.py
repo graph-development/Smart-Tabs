@@ -19,11 +19,11 @@ from bpy.props import (
 )
 from bpy.app.handlers import persistent
 
-from . import arrange, batch, cleanup, kept, node_preview, origin, versions
+from . import arrange, batch, cleanup, kept, node_preview, origin, title_buttons, versions
 from . import gt_updates  # github build only
 
 ADDON_NAME = "Smart Tabs"
-ADDON_VERSION = "1.3.2"
+ADDON_VERSION = "1.3.3"
 ADDON_AUTHOR = "Graph Dev"
 ADDON_GUIDE_URL = "https://github.com/graph-development/Smart-Tabs/blob/main/docs/Smart%20Tabs%20User%20Guide.pdf"
 ADDON_SUPPORT_URL = "https://github.com/graph-development/Smart-Tabs/issues"
@@ -934,7 +934,7 @@ def copy_blend_with_remap(src, dst):
 
 
 def draw_about_support_ui(layout):
-    """Render the Graph Dev About & Support information block and utility buttons."""
+    """The add-on's name, version, help buttons and data folder, in the Preferences."""
     box = layout.box()
     col = box.column(align=True)
     col.label(text=f"{ADDON_NAME} v{ADDON_VERSION}", icon='INFO')
@@ -3903,6 +3903,10 @@ class VIEW3D_PT_smart_tabs_panel(bpy.types.Panel):
     bl_region_type = 'UI'
     bl_category = "Smart Tabs"
 
+    def draw_header_preset(self, context):
+        row = self.layout.row(align=True)
+        title_buttons.draw(row, ADDON_SUPPORT_URL, ADDON_GUIDE_URL)
+
     def draw(self, context):
         layout = self.layout
         prefs = get_addon_prefs(context)
@@ -4009,20 +4013,6 @@ class VIEW3D_PT_smart_tabs_settings(_SmartTabsSubPanel, bpy.types.Panel):
         col.prop(prefs, "include_world", text="Include World")
         col.prop(prefs, "paste_at_cursor", text="Paste at 3D Cursor")
         col.prop(prefs, "link_from_source", text="Link Instead of Append")
-
-
-class VIEW3D_PT_smart_tabs_about_panel(bpy.types.Panel):
-    """Collapsible About & Support sub-panel displaying Graph Dev metadata and support tools"""
-    bl_label = "About & Support"
-    bl_idname = "VIEW3D_PT_smart_tabs_about_panel"
-    bl_parent_id = "VIEW3D_PT_smart_tabs_panel"
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = "Smart Tabs"
-    bl_options = {'DEFAULT_CLOSED'}
-
-    def draw(self, context):
-        draw_about_support_ui(self.layout)
 
 
 # -------------------------------------------------------------------
@@ -4175,7 +4165,6 @@ classes = (
     *batch.classes,
     VIEW3D_PT_smart_tabs_sessions,
     VIEW3D_PT_smart_tabs_settings,
-    VIEW3D_PT_smart_tabs_about_panel,
 )
 
 
@@ -4290,6 +4279,7 @@ def register():
 
 def unregister():
     gt_updates.unregister()  # github build only
+    title_buttons.unregister()
     if bpy.app.timers.is_registered(ensure_initial_tab_exists):
         bpy.app.timers.unregister(ensure_initial_tab_exists)
     kept.release_lock()
