@@ -15,7 +15,8 @@ Free and open source (GPL) · Blender 4.2+ · Windows, macOS, Linux
 - No "save changes?" pop-up: edits stay in the tab (marked *) until you save
 - **Save All** (Ctrl+Shift+Alt+S) and a ⚠ counter showing how many tabs are unsaved
 - **Reopen Closed Tab** (Ctrl+Alt+T)
-- Unsaved work is kept safe in its tab, even after a restart or a crash
+- Unsaved work is kept safe, even after a restart or a crash: find it in **Unsaved Projects**
+- Double-click a .blend file and it opens as a tab in the Blender that is already open
 - Each tab remembers its camera view and shading
 
 **Copy between projects**
@@ -44,7 +45,7 @@ Free and open source (GPL) · Blender 4.2+ · Windows, macOS, Linux
 
 ## Install
 
-1. Download `Smart_Tabs_v1.3.3.zip` from the [latest release](https://github.com/graph-development/Smart-Tabs/releases/latest). **Don't unzip it.**
+1. Download `Smart_Tabs_v1.4.0.zip` from the [latest release](https://github.com/graph-development/Smart-Tabs/releases/latest). **Don't unzip it.**
 2. In Blender: **Edit › Preferences › Get Extensions › ⌄ (top right) › Install from Disk…**
 3. Choose the ZIP. The tabs appear in the 3D Viewport header. Press **N › Smart Tabs** for all options.
 

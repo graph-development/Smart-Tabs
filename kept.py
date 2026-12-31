@@ -71,7 +71,7 @@ def _stamp(path, project, compress, info):
         value = os.fsencode(project)
         if len(value) >= PATH_SIZE - 100:
             raise ValueError("the path of the project is too long")
-        for keys in (("i", "h", "n", "p"), ("i", "h", "n"), ("i", "h")):
+        for keys in (("i", "h", "e", "n", "p"), ("i", "h", "e", "n"), ("i", "h", "e")):
             tail = MARK + json.dumps({k: info[k] for k in keys if info.get(k)}, separators=(",", ":")).encode()
             if len(value) + len(tail) < PATH_SIZE:
                 break
@@ -87,7 +87,8 @@ def describe(path):
     """What a kept copy says about itself, or None for one written before version 1.3.1.
 
     "project" is the .blend file it belongs to, "n" the tab's name, "i" the Blender that wrote it,
-    "h" the settings folder it was written for and "p" the images with unsaved paint.
+    "h" the settings folder it was written for, "p" the images with unsaved paint and "e" is set
+    for a new project nobody has worked in yet.
     """
     try:
         with open(path, "rb") as f:
@@ -139,7 +140,7 @@ def home_id():
     return hashlib.sha256(os.path.normcase(os.path.normpath(folder)).encode()).hexdigest()[:8]
 
 
-def write(save_copy, folder, uid, project, name):
+def write(save_copy, folder, uid, project, name, untouched=False):
     """Write the window's content as a new kept copy and return its path.
 
     Each copy gets a new file name, so the previous one stays intact until this one is complete.
@@ -154,7 +155,7 @@ def write(save_copy, folder, uid, project, name):
             compress = is_compressed(project)
         else:
             compress = bpy.context.preferences.filepaths.use_file_compression
-        info = {"i": INSTANCE, "h": home_id(), "n": name, "p": painted}
+        info = {"i": INSTANCE, "h": home_id(), "n": name, "p": painted, "e": int(untouched)}
         _stamp(path, project, compress, info)
         if not is_complete(path):
             raise OSError("the copy is not complete, the disk may be full")
@@ -354,7 +355,7 @@ def save_painted_images():
 # Which running Blender owns a copy
 # -------------------------------------------------------------------
 
-def _lock_dir():
+def lock_dir():
     return bpy.utils.user_resource('CONFIG', path="graph_team/smart_tabs/open", create=True)
 
 
@@ -377,9 +378,11 @@ def hold_lock():
     if _lock_file:
         return
     try:
-        f = open(os.path.join(_lock_dir(), INSTANCE + ".lock"), "w")
+        f = open(os.path.join(lock_dir(), INSTANCE + ".lock"), "w")
         if _try_lock(f):
             _lock_file = f
+            with open(os.path.join(lock_dir(), INSTANCE + ".pid"), "w", encoding="utf-8") as pid:
+                pid.write(str(os.getpid()))
         else:
             f.close()
     except OSError as exc:
@@ -392,10 +395,11 @@ def release_lock():
         path = _lock_file.name
         _lock_file.close()
         _lock_file = None
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+        for name in (path, os.path.splitext(path)[0] + ".pid"):
+            try:
+                os.remove(name)
+            except OSError:
+                pass
 
 
 def used_elsewhere(info):
@@ -403,12 +407,13 @@ def used_elsewhere(info):
     owner = (info or {}).get("i", "")
     if not owner or owner == INSTANCE:
         return False
-    path = os.path.join(_lock_dir(), os.path.basename(owner) + ".lock")
+    path = os.path.join(lock_dir(), os.path.basename(owner) + ".lock")
     try:
         with open(path, "r+") as f:
             if not _try_lock(f):
                 return True
         os.remove(path)     # left behind by a crash
+        os.remove(os.path.splitext(path)[0] + ".pid")
     except OSError:
         pass
     return False

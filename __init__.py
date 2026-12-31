@@ -6,6 +6,8 @@ import json
 import uuid
 import shutil
 import subprocess
+import sys
+import time
 import bpy
 from mathutils import Matrix, Vector, Quaternion
 from bpy.props import (
@@ -19,11 +21,11 @@ from bpy.props import (
 )
 from bpy.app.handlers import persistent
 
-from . import arrange, batch, cleanup, kept, node_preview, origin, title_buttons, versions
+from . import arrange, batch, cleanup, handover, kept, node_preview, origin, title_buttons, versions
 from . import gt_updates  # github build only
 
 ADDON_NAME = "Smart Tabs"
-ADDON_VERSION = "1.3.3"
+ADDON_VERSION = "1.4.0"
 ADDON_AUTHOR = "Graph Dev"
 ADDON_GUIDE_URL = "https://github.com/graph-development/Smart-Tabs/blob/main/docs/Smart%20Tabs%20User%20Guide.pdf"
 ADDON_SUPPORT_URL = "https://github.com/graph-development/Smart-Tabs/issues"
@@ -46,6 +48,11 @@ _DIRTY_BEFORE_SAVE = False
 # False until the tabs were matched with the file Blender started with.
 _STARTED = False
 _LOADED_AT_START = False
+# True if Blender itself is starting, and not the add-on being updated or switched on.
+_AT_LAUNCH = False
+_KEPT_AT_QUIT = False
+# Unsaved work from earlier that is not open in a tab: dicts with path, name, project and time.
+_UNSAVED_PROJECTS = []
 # Images that were packed for the last kept copy, in case the switch does not happen.
 _PACKED_IMAGES = []
 
@@ -326,6 +333,7 @@ def _on_data_folder_changed(self, context):
         if old not in _LEGACY_DIRS:
             _LEGACY_DIRS.append(old)
     remap_legacy_buffer_paths(self, move=True)
+    refresh_unsaved_projects(self)
 
 
 def get_unsaved_dir():
@@ -592,10 +600,11 @@ def clear_kept_copy(item):
     item.is_virtual_dirty = False
 
 
-def keep_window_in_tab(item, project):
+def keep_window_in_tab(item, project, untouched=False):
     """Write the window's content as this tab's kept copy. Raises an error if that fails."""
     global _PACKED_IMAGES
-    path, _PACKED_IMAGES = kept.write(internal_save_as_copy, get_unsaved_dir(), item.uid, project, item.display_name)
+    path, _PACKED_IMAGES = kept.write(internal_save_as_copy, get_unsaved_dir(), item.uid, project, item.display_name,
+                                       untouched)
     if item.temp_filepath:
         remove_tab_temp_buffer(item)
     item.temp_filepath = path
@@ -629,7 +638,7 @@ def stash_active_tab(prefs):
         return
     if not item.uid:
         item.uid = prefs.active_tab_uid = uuid.uuid4().hex[:8]
-    keep_window_in_tab(item, item.filepath)
+    keep_window_in_tab(item, item.filepath, untouched=not (changed or item.filepath or item.is_virtual_dirty))
     if changed or item.filepath:
         item.is_virtual_dirty = True
     mark_prefs_dirty()
@@ -855,19 +864,19 @@ def is_copy_outdated(item):
         return False
 
 
-def recover_kept_copies(prefs):
-    """Bring back unsaved work that no tab points to, after a crash or a second Blender.
+def unclaimed_kept_copies(prefs):
+    """Kept copies that no tab points to, as (path, info).
 
-    The tab list is stored when Blender quits. The kept copies are on disk from the moment of
-    the tab switch and know their project, so nothing else has to be written while working.
+    They are on disk from the moment of the tab switch and know their project, so nothing else
+    has to be written while working.
     """
     folder = get_unsaved_dir()
     is_default = _same_dir(get_config_dir(), default_data_dir())
     used = {os.path.normcase(os.path.normpath(i.temp_filepath)) for i in prefs.open_files if i.temp_filepath}
-    recovered = 0
+    found = []
     for name in sorted(os.listdir(folder)):
         path = os.path.join(folder, name)
-        stem, ext = os.path.splitext(name)
+        ext = os.path.splitext(name)[1]
         if (ext.lower() != ".blend" or name.startswith(".") or os.path.normcase(os.path.normpath(path)) in used
                 or not kept.is_complete(path)):
             continue
@@ -876,33 +885,183 @@ def recover_kept_copies(prefs):
             continue
         if not is_default and (info or {}).get("h") != kept.home_id():
             continue        # a shared Data Folder: this belongs to another Blender version
-        info = info or {}
-        project = info.get("project", "")
+        found.append((path, info or {}))
+    return found
 
-        item = tab_by_uid(prefs, stem.split("-")[0])
-        if not item and project:
-            item = next((i for i in prefs.open_files if is_same_path(i.filepath, project)), None)
-            if not item:
-                item = tab_by_uid(prefs, add_tab(prefs, project))
-        if item and not has_kept_copy(item) and not is_kept_folder_missing(item):
-            item.temp_filepath = path
-            if not (item.filepath and is_copy_outdated(item)):
-                item.is_virtual_dirty = True
-                recovered += 1
-                continue
-            item.temp_filepath = ""
-        is_uid = len(stem.split("-")[0]) == 8 and all(c in "0123456789abcdef-" for c in stem)
-        label = info.get("n") or (item.display_name if item else "") or ("Unsaved Project" if is_uid else stem)
-        label = os.path.splitext(label)[0]
-        new = tab_by_uid(prefs, add_tab(prefs, display_name=label if label.endswith("(Recovered)") else f"{label} (Recovered)"))
-        new.temp_filepath = path
-        new.is_virtual_dirty = True
+
+def kept_copy_name(path, info):
+    stem = os.path.splitext(os.path.basename(path))[0]
+    is_uid = len(stem.split("-")[0]) == 8 and all(c in "0123456789abcdef-" for c in stem)
+    return info.get("n") or os.path.basename(info.get("project", "")) or ("Unsaved Project" if is_uid else stem)
+
+
+def claim_kept_copy(prefs, path, info, in_window=""):
+    """Give a kept copy a tab again and return the tab's uid.
+
+    in_window is the uid of the tab whose content is in the window: it keeps that content.
+    """
+    project = info.get("project", "")
+    item = tab_by_uid(prefs, os.path.splitext(os.path.basename(path))[0].split("-")[0])
+    if not item and project:
+        item = next((i for i in prefs.open_files if is_same_path(i.filepath, project)), None)
+        if not item:
+            item = tab_by_uid(prefs, add_tab(prefs, project))
+    if item and item.uid != in_window and not has_kept_copy(item) and not is_kept_folder_missing(item):
+        item.temp_filepath = path
+        if not (item.filepath and is_copy_outdated(item)):
+            item.is_virtual_dirty = True
+            return item.uid
+        item.temp_filepath = ""
+    label = os.path.splitext(kept_copy_name(path, info))[0]
+    is_new = bool(in_window and not project and all(i.display_name != label for i in prefs.open_files))
+    if not is_new and not label.endswith("(Recovered)"):
+        label += " (Recovered)"
+    new = tab_by_uid(prefs, add_tab(prefs, display_name=label))
+    new.temp_filepath = path
+    new.is_virtual_dirty = True
+    return new.uid
+
+
+def recover_kept_copies(prefs):
+    """Bring back unsaved work that no tab points to, when the add-on is switched on again."""
+    recovered = 0
+    for path, info in unclaimed_kept_copies(prefs):
+        claim_kept_copy(prefs, path, info)
         recovered += 1
     if recovered:
         mark_prefs_dirty()
         notify("1 tab with unsaved work was recovered." if recovered == 1
                else f"{recovered} tabs with unsaved work were recovered.")
     return recovered
+
+
+def refresh_unsaved_projects(prefs):
+    """Look again for unsaved work that is not open in a tab. Not for drawing: it reads files."""
+    entries = []
+    for path, info in unclaimed_kept_copies(prefs):
+        try:
+            if info.get("e"):
+                kept.delete(path)       # a new project nobody has worked in
+                continue
+            entries.append({"path": path, "name": kept_copy_name(path, info),
+                            "project": info.get("project", ""), "time": os.path.getmtime(path)})
+        except OSError:
+            continue
+    entries.sort(key=lambda e: e["time"], reverse=True)
+    _UNSAVED_PROJECTS[:] = entries
+    tag_redraw_all_tab_bars()
+
+
+def start_with_clean_tabs(prefs):
+    """Blender was just launched: the projects of the last time are not opened again.
+
+    Their unsaved changes stay in the kept copies, which Unsaved Projects lists. Saved projects
+    can be brought back with Reopen Closed Tab.
+    """
+    for idx in range(len(prefs.open_files) - 1, -1, -1):
+        item = prefs.open_files[idx]
+        if has_kept_copy(item) and kept.describe(item.temp_filepath) is None:
+            continue        # from before 1.3.1: only this tab knows which project it belongs to
+        remember_closed_tab(item)
+        prefs.open_files.remove(idx)
+    prefs.active_tab_uid = ""
+    mark_prefs_dirty()
+
+
+def is_empty_tab(item):
+    """True for the Untitled tab in the window if nothing was done in it."""
+    return bool(item and not item.filepath and not item.temp_filepath and not item.is_virtual_dirty
+                and not item.has_custom_label and not item.is_pinned and not window_has_changes())
+
+
+def show_tab(prefs, uid):
+    """Open a tab. An empty Untitled tab makes room for it. Raises an error if it can't be opened."""
+    active, _ = get_active_tab_item(prefs)
+    if active and active.uid == uid:
+        return
+    empty_uid = active.uid if is_empty_tab(active) else ""
+    if not empty_uid:
+        save_current_viewport_to_tab(bpy.context)
+        stash_active_tab(prefs)
+    try:
+        open_tab_item_in_window(prefs, tab_by_uid(prefs, uid))
+    except (OSError, RuntimeError, ValueError):
+        switch_failed()
+        raise
+    prefs = get_addon_prefs()
+    idx = find_tab_index_by_uid(prefs, empty_uid)
+    if idx != -1:
+        prefs.open_files.remove(idx)
+    mark_prefs_dirty()
+
+
+def open_project_in_tab(prefs, path):
+    """Open a .blend file in its tab, or in a new one. Raises an error if that fails."""
+    prefs.tab_mode = 'FILES'
+    item = next((i for i in prefs.open_files if is_same_path(i.filepath, path)), None)
+    uid = item.uid if item else add_tab(prefs, path)
+    try:
+        show_tab(prefs, uid)
+    except (OSError, RuntimeError, ValueError):
+        prefs = get_addon_prefs()
+        idx = find_tab_index_by_uid(prefs, uid)
+        if not item and idx != -1 and prefs.active_tab_uid != uid:
+            prefs.open_files.remove(idx)
+        raise
+    tell_about_unsaved_changes(path)
+
+
+def tell_about_unsaved_changes(path):
+    if any(is_same_path(e["project"], path) for e in _UNSAVED_PROJECTS):
+        notify(f"'{os.path.basename(path)}' has unsaved changes from last time. Find them in Unsaved Projects.")
+
+
+def look_for_sent_files():
+    """Timer: open the files that were double-clicked while this Blender is running."""
+    if any(bpy.app.is_job_running(job) for job in ('RENDER', 'OBJECT_BAKE')):
+        return handover.LOOK_EVERY      # not taken: the other Blender then opens the file itself
+    try:
+        path = handover.take()
+    except OSError:
+        path = ""
+    if path:
+        def _open():
+            try:
+                open_project_in_tab(get_addon_prefs(bpy.context), path)
+            except (OSError, RuntimeError, ValueError) as exc:
+                notify(f"Could not open '{os.path.basename(path)}': {str(exc).removeprefix('Error: ').strip()}", 'ERROR')
+        call_deferred(_open)
+    return handover.LOOK_EVERY
+
+
+def is_called_by(*names):
+    """True if Blender is running this add-on's code from one of these functions."""
+    frame = sys._getframe(1)
+    while frame:
+        if frame.f_code.co_name in names:
+            return True
+        frame = frame.f_back
+    return False
+
+
+@persistent
+def keep_work_at_quit(_unused=None, _unused2=None):
+    """Blender closes and the project in the window was not saved: keep it as Unsaved Project."""
+    global _KEPT_AT_QUIT
+    if _KEPT_AT_QUIT or bpy.app.background or not _STARTED:
+        return
+    _KEPT_AT_QUIT = True
+    try:
+        prefs = get_addon_prefs(bpy.context)
+        if not prefs or not window_has_changes():
+            return
+        item, _ = get_active_tab_item(prefs)
+        if not item:
+            path = bpy.data.filepath
+            item = tab_by_uid(prefs, add_tab(prefs, "" if is_temp_buffer_path(path) else path))
+        keep_window_in_tab(item, item.filepath)
+    except Exception as exc:
+        print(f"[{ADDON_NAME}] could not keep the unsaved project: {exc}")
 
 
 def copy_blend_with_remap(src, dst):
@@ -2752,7 +2911,92 @@ class SMART_TABS_OT_reopen_closed_tab(bpy.types.Operator):
         item.display_name = (entry.get("display_name") if item.has_custom_label else "") or os.path.basename(entry["filepath"])
         item.is_pinned = bool(entry.get("is_pinned"))
         mark_prefs_dirty(context)
-        bpy.ops.smart_tabs.switch_blend_tab('INVOKE_DEFAULT', tab_uid=item.uid)
+        uid = item.uid
+        try:
+            show_tab(prefs, uid)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.report({'ERROR'}, f"Could not open '{os.path.basename(entry['filepath'])}': {str(exc).removeprefix('Error: ').strip()}")
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
+class SMART_TABS_OT_unsaved_projects(bpy.types.Operator):
+    """Projects that were not saved before Blender closed. They were kept automatically"""
+    bl_idname = "smart_tabs.unsaved_projects"
+    bl_label = "Unsaved Projects"
+
+    @classmethod
+    def poll(cls, context):
+        return bool(_UNSAVED_PROJECTS)
+
+    def invoke(self, context, event):
+        refresh_unsaved_projects(get_addon_prefs(context))
+        return context.window_manager.invoke_popup(self, width=380)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.label(text="Unsaved Projects", icon='RECOVER_LAST')
+        if not _UNSAVED_PROJECTS:
+            layout.label(text="Nothing here. Everything is saved.")
+            return
+        col = layout.column(align=True)
+        for entry in _UNSAVED_PROJECTS[:20]:
+            row = col.row(align=True)
+            when = time.strftime("%d %b, %H:%M", time.localtime(entry["time"]))
+            row.operator("smart_tabs.open_unsaved_project", text=f"{entry['name']}   ({when})",
+                         icon='FILE_BLEND' if entry["project"] else 'FILE_NEW').path = entry["path"]
+            row.operator("smart_tabs.delete_unsaved_project", text="", icon='TRASH').path = entry["path"]
+        if len(_UNSAVED_PROJECTS) > 20:
+            layout.label(text=f"And {len(_UNSAVED_PROJECTS) - 20} older ones")
+
+    def execute(self, context):
+        return {'FINISHED'}
+
+
+class SMART_TABS_OT_open_unsaved_project(bpy.types.Operator):
+    """Open this project with its unsaved changes"""
+    bl_idname = "smart_tabs.open_unsaved_project"
+    bl_label = "Open Unsaved Project"
+
+    path: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def execute(self, context):
+        prefs = get_addon_prefs(context)
+        if not prefs or is_rendering(self):
+            return {'CANCELLED'}
+        info = next((i for p, i in unclaimed_kept_copies(prefs) if is_same_path(p, self.path)), None)
+        if info is None:
+            refresh_unsaved_projects(prefs)
+            self.report({'WARNING'}, "This project is open already, or it was saved or deleted.")
+            return {'CANCELLED'}
+        prefs.tab_mode = 'FILES'
+        try:
+            show_tab(prefs, claim_kept_copy(prefs, self.path, info, prefs.active_tab_uid))
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.report({'ERROR'}, f"Could not open the project: {str(exc).removeprefix('Error: ').strip()}")
+            return {'CANCELLED'}
+        finally:
+            refresh_unsaved_projects(get_addon_prefs())
+        return {'FINISHED'}
+
+
+class SMART_TABS_OT_delete_unsaved_project(bpy.types.Operator):
+    """Delete these unsaved changes. The saved project itself is not touched"""
+    bl_idname = "smart_tabs.delete_unsaved_project"
+    bl_label = "Delete Unsaved Project"
+
+    path: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(
+            self, event, title="Delete Unsaved Project", confirm_text="Delete", icon='WARNING',
+            message="Delete these unsaved changes? This can't be undone.")
+
+    def execute(self, context):
+        prefs = get_addon_prefs(context)
+        if any(is_same_path(p, self.path) for p, _info in unclaimed_kept_copies(prefs)):
+            kept.delete(self.path)
+        refresh_unsaved_projects(prefs)
         return {'FINISHED'}
 
 
@@ -3282,6 +3526,14 @@ class SMART_TABS_OT_add_blend_tab(bpy.types.Operator):
         if self.switch_immediately and is_rendering(self):
             return {'CANCELLED'}
 
+        if self.switch_immediately:
+            try:
+                open_project_in_tab(prefs, self.filepath)
+            except (OSError, RuntimeError, ValueError) as exc:
+                self.report({'ERROR'}, f"Could not open '{os.path.basename(self.filepath)}': {str(exc).removeprefix('Error: ').strip()}")
+                return {'CANCELLED'}
+            return {'FINISHED'}
+
         prefs.tab_mode = 'FILES'
         norm_target = os.path.normpath(self.filepath)
         target_item = None
@@ -3298,9 +3550,6 @@ class SMART_TABS_OT_add_blend_tab(bpy.types.Operator):
             target_item.display_name = os.path.basename(self.filepath)
             target_item.has_custom_label = False
             mark_prefs_dirty(context)
-
-        if self.switch_immediately:
-            bpy.ops.smart_tabs.switch_blend_tab('INVOKE_DEFAULT', tab_uid=target_item.uid)
 
         return {'FINISHED'}
 
@@ -3533,7 +3782,10 @@ class SMART_TABS_OT_switch_scene_tab(bpy.types.Operator):
 # -------------------------------------------------------------------
 
 def ensure_initial_tab_exists():
-    """Match the stored tabs with the file Blender started with, and bring back unsaved work."""
+    """Start with one tab: the file Blender was opened with, or a new project.
+
+    When the add-on is updated or switched on in a running Blender, the tabs stay as they are.
+    """
     global _STARTED
     prefs = get_addon_prefs(bpy.context)
     if not prefs:
@@ -3550,9 +3802,17 @@ def ensure_initial_tab_exists():
                 continue
             item.temp_filepath = ""
             item.is_virtual_dirty = False
-        recover_kept_copies(prefs)
+        if _AT_LAUNCH:
+            start_with_clean_tabs(prefs)
+            refresh_unsaved_projects(prefs)
+        else:
+            recover_kept_copies(prefs)
     except Exception as exc:
         print(f"[{ADDON_NAME}] could not look for unsaved work: {exc}")
+    if handover.ACTIVE and not bpy.app.background:
+        kept.hold_lock()
+        if not bpy.app.timers.is_registered(look_for_sent_files):
+            bpy.app.timers.register(look_for_sent_files, first_interval=handover.LOOK_EVERY, persistent=True)
 
     current_fp = bpy.data.filepath
     if current_fp:
@@ -3612,6 +3872,7 @@ def show_loaded_file(prefs, path, at_start=False, recovered=False):
     if recovered:
         _UNSAVED_WINDOW = True
     prefs.active_tab_uid = item.uid
+    tell_about_unsaved_changes(path)
 
 
 def open_kept_changes_deferred(uid, message):
@@ -3767,6 +4028,7 @@ class VIEW3D_MT_smart_tabs_menu(bpy.types.Menu):
         row = layout.row()
         row.enabled = bool(load_closed_tabs())
         row.operator("smart_tabs.reopen_closed_tab", text="Reopen Closed Tab", icon='LOOP_BACK')
+        layout.operator("smart_tabs.unsaved_projects", text="Unsaved Projects...", icon='RECOVER_LAST')
         layout.operator("smart_tabs.save_all_tabs", text="Save All Tabs", icon='FILE_TICK')
         layout.separator()
 
@@ -3844,6 +4106,8 @@ def render_project_tab_strip(layout, context, prefs):
         row.operator("smart_tabs.new_project_tab", text="", icon='ADD', emboss=True)
         dup_top = row.operator("smart_tabs.duplicate_project_tab", text="", icon='DUPLICATE', emboss=True)
         dup_top.index = -1
+        if _UNSAVED_PROJECTS:
+            row.operator("smart_tabs.unsaved_projects", text=str(len(_UNSAVED_PROJECTS)), icon='RECOVER_LAST')
         row.menu("VIEW3D_MT_smart_tabs_menu", text="", icon='DOWNARROW_HLT')
 
     elif prefs.tab_mode == 'SCENES':
@@ -3957,6 +4221,9 @@ class VIEW3D_PT_smart_tabs_panel(bpy.types.Panel):
         reopen = row.row(align=True)
         reopen.enabled = bool(load_closed_tabs())
         reopen.operator("smart_tabs.reopen_closed_tab", text="Reopen", icon='LOOP_BACK')
+        if _UNSAVED_PROJECTS:
+            layout.operator("smart_tabs.unsaved_projects", text=f"Unsaved Projects ({len(_UNSAVED_PROJECTS)})",
+                            icon='RECOVER_LAST')
 
 
 class _SmartTabsSubPanel:
@@ -4152,6 +4419,9 @@ classes = (
     SMART_TABS_OT_clean_missing_tabs,
     SMART_TABS_OT_save_all_tabs,
     SMART_TABS_OT_reopen_closed_tab,
+    SMART_TABS_OT_unsaved_projects,
+    SMART_TABS_OT_open_unsaved_project,
+    SMART_TABS_OT_delete_unsaved_project,
     SMART_TABS_OT_save_tab_session,
     SMART_TABS_OT_load_tab_session,
     SMART_TABS_OT_delete_tab_session,
@@ -4252,6 +4522,10 @@ def unregister_keymaps():
 
 
 def register():
+    global _AT_LAUNCH
+    _AT_LAUNCH = is_called_by("_initialize_once")
+    if _AT_LAUNCH and handover.hand_over():
+        handover.leave()
     for cls in classes:
         bpy.utils.register_class(cls)
 
@@ -4272,12 +4546,20 @@ def register():
         bpy.app.handlers.save_pre.append(on_before_save)
     if on_file_saved not in bpy.app.handlers.save_post:
         bpy.app.handlers.save_post.append(on_file_saved)
+    if hasattr(bpy.app.handlers, "exit_pre") and keep_work_at_quit not in bpy.app.handlers.exit_pre:
+        bpy.app.handlers.exit_pre.append(keep_work_at_quit)
 
     bpy.app.timers.register(ensure_initial_tab_exists, first_interval=0.1, persistent=True)
     gt_updates.register(__package__)  # github build only
 
 
 def unregister():
+    if is_called_by("disable_all"):
+        keep_work_at_quit()     # Blender 4.2 has no other sign that it closes
+    if hasattr(bpy.app.handlers, "exit_pre") and keep_work_at_quit in bpy.app.handlers.exit_pre:
+        bpy.app.handlers.exit_pre.remove(keep_work_at_quit)
+    if bpy.app.timers.is_registered(look_for_sent_files):
+        bpy.app.timers.unregister(look_for_sent_files)
     gt_updates.unregister()  # github build only
     title_buttons.unregister()
     if bpy.app.timers.is_registered(ensure_initial_tab_exists):
